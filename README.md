@@ -47,7 +47,7 @@ Since Pazedo is just a Paseo client, you can still use the Paseo app simultaneou
 | | |
 | --- | --- |
 | Paseo | 0.17.3 (protocol types follow `@getpaseo/protocol` 0.17.3; 0.16.2 and 0.15.4 were tested before; other versions may work but are untested) |
-| Zed | based on Zed `main` as of 2026-11-22 (`f126950f9d`, 1.31.0) |
+| Zed | 1.30.2, Zed's stable release (tag `v1.30.2`, `610ea4b8de`) |
 | Platform | macOS on Apple silicon (the only one built and tested so far). Remote projects can be on Linux x86_64 or macOS arm64. |
 
 ## What Pazedo adds to Zed

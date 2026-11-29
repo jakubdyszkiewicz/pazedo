@@ -30,15 +30,20 @@ This folder is outside `docs/src/`, so Zed's mdBook and docs automation ignore i
 
 ## Syncing with upstream
 
-Upstream moves fast (on the order of 100 commits a week, unverified), so sync often and keep
-the diff against upstream small.
+Since 2026-11-29 Pazedo follows Zed's stable releases (the tags `v<major>.<minor>.<patch>`
+without `-pre`, on the branches `v<major>.<minor>.x`), not `main`. Zed cuts a preview from
+`main` each week and promotes the previous preview to stable, so stable is one to two weeks
+behind `main`, and the commits it gets in between are fixes cherry-picked from `main`. The Zed
+row of the versions table in the top-level `README.md` names the stable tag `main` is on.
 
-Procedure (merge, not rebase):
+Procedure (merge, not rebase), when Zed publishes a new stable release:
 
 ```sh
-git fetch upstream
+git fetch upstream --tags
+git tag -l 'v*' --sort=-v:refname | grep -v -- -pre | head -1   # the newest stable tag
 git switch main
-git merge upstream/main          # resolve conflicts in the touch points listed below
+git merge-base main <tag>        # must be the previous stable tag or older; see below
+git merge <tag>                  # resolve conflicts in the touch points listed below
 cargo build -p zed               # then run it and check the fork's UI on screen
 ```
 
@@ -46,8 +51,28 @@ Why merge rather than rebase: several agents may work in worktrees branched off 
 same time; rebasing `main` would rewrite the commits they are based on. Merging also resolves
 each conflict once, instead of replaying every fork commit on every sync.
 
-Do it at least weekly. When a merge conflicts in an upstream file, update the touch point
-entry below if the seam moved.
+`git merge` diffs both sides against their merge base, so it is only right when the base is
+in the history of the stable tag `main` has now. Until 2026-11-22 the fork merged Zed's
+`main`, up to `f126950f9d`, which is 54 commits past the point where `v1.30.x` branched off.
+The move to `v1.30.2` was therefore merged with `f126950f9d` as the base, which took the fork's
+changes and moved everything else to the stable tree. A plain merge of the first `v1.31`
+release would pick `f126950f9d` again (it is in `v1.31`'s history) and undo the 54 commits
+from `main` that `v1.31` contains. Merge that one, and any other merge whose `git merge-base`
+is newer than the stable tag `main` has, with that tag as the base:
+
+```sh
+previous=v1.30.2                 # the stable tag main has now
+tree=$(git merge-tree --write-tree --merge-base="$previous" main <tag> | head -n 1)
+git read-tree -u -m HEAD "$tree" # conflicts stay in the files as <<<<<<< markers
+git rev-parse '<tag>^{commit}' > "$(git rev-parse --git-dir)/MERGE_HEAD"
+# resolve the markers (git merge-tree printed the conflicted files), git add, git commit
+```
+
+From `v1.31` on, each stable branch starts from a `main` commit after the previous one, so
+`git merge` picks the right base again.
+
+When a merge conflicts in an upstream file, update the touch point entry below if the seam
+moved.
 
 Merges so far:
 
@@ -55,6 +80,7 @@ Merges so far:
 | --- | --- | --- | --- | --- |
 | 2026-11-15 | `596dfdcf32` | 9 | none (`Cargo.toml`, `Cargo.lock` merged automatically) | Included an ACP SDK update (5.3.0) that reworked `acp_thread` and `agent_ui`'s conversation view, which the Paseo agent tabs reuse; the fork built without changes, its tests passed, and a mock agent ran in the dev build. The fork then changed 13 upstream files by about 290 lines (plus `Cargo.lock`), next to about 14,200 lines in its own crates. |
 | 2026-11-22 | `f126950f9d` | 105 | `crates/onboarding/src/onboarding.rs` (upstream reshaped the welcome header; the Pazedo logo and title were put back into it), `crates/ui/src/components/ai/thread_item.rs` (upstream dropped `is_remote` next to the fork's `trailing_metadata`), `.rules` (upstream moved its rules to `AGENTS.md`; the fork's rules followed, see below), and three `.github/workflows` files the fork had deleted (kept deleted) | Upstream removed `Pane::set_can_navigate` (it did nothing) and `Pane::set_close_pane_if_empty` (panes now always ask to be closed when emptied); the Paseo panel dropped both calls. Its pane is not in the workspace's center, so nobody acts on that request and the empty panel still shows New Agent / New Terminal (checked in the dev build). Fork tests, clippy and the live daemon tests passed. |
+| 2026-11-29 | `v1.30.2` (`610ea4b8de`) | 14 (the cherry-picks on `v1.30.x`; 54 commits of `main` past its branch point went back out) | `crates/ui/src/components/ai/thread_item.rs` (stable still has `is_remote`, next to the fork's `trailing_metadata`; kept both) and two `.github/workflows` files (kept deleted) | The move from `main` to stable, merged with `f126950f9d` as the base (see above). The fork's delta touches the same files as before. The fork built without changes; its tests, clippy and the live daemon tests (on a Paseo 0.18.1 test daemon) passed, the off-screen sidebar screenshots rendered, and a dev build loaded the test daemon's directory. Not checked on screen: this session had no Screen Recording permission. |
 
 ## Upstream touch points
 
