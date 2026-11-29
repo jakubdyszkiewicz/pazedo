@@ -83,8 +83,15 @@ Pazedo keeps its settings and data apart from an installed Zed, in `~/.config/pa
 You need a running Paseo daemon; see [paseo.sh](https://paseo.sh).
 
 Building Pazedo from source is recommended (see [Development](#development)). Prebuilt apps for
-macOS on Apple silicon are on the [releases page](https://github.com/jakubdyszkiewicz/pazedo/releases).
-They are not notarized, so after moving Pazedo.app to Applications, lift macOS's quarantine:
+macOS on Apple silicon are in Homebrew:
+
+```sh
+brew install jakubdyszkiewicz/tap/pazedo
+```
+
+The cask lifts macOS's quarantine, as the app is not notarized. The apps are also on the
+[releases page](https://github.com/jakubdyszkiewicz/pazedo/releases); after moving Pazedo.app to
+Applications, lift the quarantine yourself:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Pazedo.app

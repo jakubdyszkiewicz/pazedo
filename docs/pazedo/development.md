@@ -101,6 +101,10 @@ runners from Namespace. To release:
    release whose notes name the commit, Zed's version and the Paseo protocol version.
    `--skip-build` reuses `target/release/Pazedo.app` if it was built from `HEAD`.
 3. Check the draft on GitHub and publish it there; publishing creates the tag.
+4. Run `GITHUB_TOKEN=… script/pazedo/tap`. It writes `Casks/pazedo.rb` in
+   [jakubdyszkiewicz/homebrew-tap](https://github.com/jakubdyszkiewicz/homebrew-tap) for the
+   published release, with the zip's sha256 as GitHub computed it, and pushes it. Users install
+   with `brew install jakubdyszkiewicz/tap/pazedo`, and `brew upgrade` follows the cask.
 
 The app is ad-hoc signed and not notarized, so macOS quarantines the download. The README and
 the release notes tell users to run `xattr -dr com.apple.quarantine` on it. An app built from
@@ -124,6 +128,16 @@ of upstream, which rebuilt nearly everything), then released with `release --ski
 installation token lasts an hour, less than a build plus upload can take. The app reports 0.1.2
 and passes `codesign --verify --deep --strict`, and the draft has the 185 MB zip. A debug build
 of 181 GB had filled the 238 GB build disk during the merge; deleting `target/debug` freed it.
+
+The cask uses Homebrew 7's `postflight_steps` to run `xattr -dr com.apple.quarantine` on the
+installed app, and lists Pazedo's folders for `brew uninstall --zap`. Verified 2026-11-29 with
+0.1.2 and Homebrew 7.0.17, on the cask written to a local copy of the tap and tapped under
+another name: `brew style` passes; `brew audit --online --new` fails only on rules for
+Homebrew's own casks (the app is not notarized, the repository is not notable enough); `brew
+livecheck` finds 0.1.2; `brew install --cask --appdir=<temporary folder>` downloaded the zip,
+matched its sha256, and left an app with no quarantine attribute that passes `codesign --verify
+--deep --strict` and reports 0.1.2. Not verified: launching the installed app (Pazedo.app was
+running), installing from the pushed tap, and an upgrade from one release to the next.
 
 ### App icon
 

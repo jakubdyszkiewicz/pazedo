@@ -1,0 +1,130 @@
+#!/bin/sh
+# Points the Homebrew cask at a published release: writes Casks/pazedo.rb in
+# github.com/jakubdyszkiewicz/homebrew-tap and pushes it.
+#
+#   GITHUB_TOKEN=… script/pazedo/tap [<version>]
+#
+# The version defaults to crates/zed/PAZEDO_VERSION. Run it after publishing the release that
+# script/pazedo/release drafted: the cask's download only works once the release is public. The
+# checksum is the one GitHub computed for the uploaded zip. The token needs write access to the
+# tap's contents.
+#
+# Users install with `brew install jakubdyszkiewicz/tap/pazedo`.
+
+set -eu
+
+tap_repo=jakubdyszkiewicz/homebrew-tap
+repo=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
+cd "$repo"
+token="${GITHUB_TOKEN:?set GITHUB_TOKEN to a token with write access to $tap_repo}"
+github_repo=$(git remote get-url origin | sed -E -e 's#^(https://github\.com/|git@github\.com:)##' -e 's#\.git$##')
+version="${1:-$(tr -d '[:space:]' < crates/zed/PAZEDO_VERSION)}"
+tag="pazedo-v$version"
+asset="Pazedo-$version-macos-aarch64.zip"
+
+# The token goes to curl in a file and to git in the environment, so it never shows in the
+# process list.
+authorization=$(mktemp)
+checkout=$(mktemp -d)
+trap 'rm -rf "$authorization" "$checkout"' EXIT
+printf 'Authorization: Bearer %s\n' "$token" > "$authorization"
+github_git() {
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.https://github.com/.extraHeader \
+    GIT_CONFIG_VALUE_0="Authorization: Basic $(printf 'x-access-token:%s' "$token" | base64)" \
+    git "$@"
+}
+
+# A draft has no public tag, so this fails until the release is published.
+release=$(curl -sS --fail-with-body -H @"$authorization" \
+  -H "Accept: application/vnd.github+json" -H "X-GitHub-Api-Version: 2022-11-28" \
+  "https://api.github.com/repos/$github_repo/releases/tags/$tag") || {
+  echo "no published release $tag; publish it on GitHub first" >&2
+  exit 1
+}
+sha256=$(printf '%s\n' "$release" | ASSET="$asset" python3 -c '
+import json, os, sys
+release = json.load(sys.stdin)
+for asset in release["assets"]:
+    if asset["name"] == os.environ["ASSET"]:
+        digest = asset.get("digest") or ""
+        if digest.startswith("sha256:"):
+            print(digest.removeprefix("sha256:"))
+            sys.exit(0)
+sys.exit(1)
+') || {
+  echo "$tag has no $asset with a sha256 digest" >&2
+  exit 1
+}
+
+github_git clone --quiet "https://github.com/$tap_repo.git" "$checkout"
+mkdir -p "$checkout/Casks"
+cat > "$checkout/Casks/pazedo.rb" <<CASK
+# Written by script/pazedo/tap in github.com/$github_repo.
+cask "pazedo" do
+  version "$version"
+  sha256 "$sha256"
+
+  url "https://github.com/$github_repo/releases/download/pazedo-v#{version}/Pazedo-#{version}-macos-aarch64.zip"
+  name "Pazedo"
+  desc "Zed fork that is a client for Paseo's agents and terminals"
+  homepage "https://github.com/$github_repo"
+
+  livecheck do
+    url :url
+    regex(/^pazedo-v(\d+(?:\.\d+)+)$/i)
+    strategy :github_latest
+  end
+
+  depends_on arch: :arm64
+  depends_on macos: :monterey
+
+  app "Pazedo.app"
+
+  # The app is ad-hoc signed and not notarized, so Gatekeeper would refuse the quarantined copy.
+  postflight_steps do
+    run "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "{{appdir}}/Pazedo.app"]
+  end
+
+  zap trash: [
+    "~/.config/pazedo",
+    "~/Library/Application Support/Pazedo",
+    "~/Library/Caches/Pazedo",
+    "~/Library/Logs/Pazedo",
+    "~/Library/Saved Application State/dev.pazedo.Pazedo.savedState",
+  ]
+end
+CASK
+
+readme="$checkout/README.md"
+if ! grep -q 'jakubdyszkiewicz/tap/pazedo' "$readme"; then
+  python3 - "$readme" <<'PYTHON'
+import sys
+path = sys.argv[1]
+text = open(path).read()
+text = text.replace(
+    "```\n\n| Cask",
+    "brew install jakubdyszkiewicz/tap/pazedo\n```\n\n| Cask",
+    1,
+)
+lines = text.splitlines(keepends=True)
+row = "| [pazedo](https://github.com/jakubdyszkiewicz/pazedo) | Zed fork that is a client for Paseo |\n"
+for index, line in enumerate(lines):
+    if line.startswith("| --- |"):
+        lines.insert(index + 1, row)
+        break
+else:
+    sys.exit("README.md has no cask table")
+open(path, "w").write("".join(lines))
+PYTHON
+fi
+
+cd "$checkout"
+if [ -z "$(git status --porcelain)" ]; then
+  echo "the cask already points at $version"
+  exit 0
+fi
+git add Casks/pazedo.rb README.md
+git -c user.name="$(git -C "$repo" config user.name)" -c user.email="$(git -C "$repo" config user.email)" \
+  commit --quiet -m "pazedo $version"
+github_git push --quiet origin HEAD
+echo "pushed the pazedo $version cask to $tap_repo"
