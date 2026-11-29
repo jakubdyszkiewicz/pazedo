@@ -578,7 +578,6 @@ pub struct ElicitationEntryId(pub Arc<str>);
 pub struct Elicitation {
     pub id: ElicitationEntryId,
     pub request: acp_v2::CreateElicitationRequest,
-    pub v1_string_patterns: std::collections::BTreeMap<String, String>,
     pub status: ElicitationStatus,
 }
 
@@ -639,7 +638,7 @@ impl ElicitationStore {
 
     fn insert_pending_elicitation(
         &mut self,
-        request: elicitation::ElicitationRequest,
+        request: acp_v2::CreateElicitationRequest,
     ) -> (
         ElicitationEntryId,
         oneshot::Receiver<acp_v2::CreateElicitationResponse>,
@@ -648,8 +647,7 @@ impl ElicitationStore {
         let id = ElicitationEntryId(Uuid::new_v4().to_string().into());
         self.elicitations.push(Elicitation {
             id: id.clone(),
-            request: request.request,
-            v1_string_patterns: request.v1_string_patterns,
+            request,
             status: ElicitationStatus::Pending { respond_tx },
         });
         (id, response_rx)
@@ -756,7 +754,7 @@ impl ElicitationStore {
 
     pub fn request_elicitation(
         &mut self,
-        request: impl Into<elicitation::ElicitationRequest>,
+        request: acp_v2::CreateElicitationRequest,
         cx: &mut Context<Self>,
     ) -> Result<Task<acp_v2::CreateElicitationResponse>, acp_v2::Error> {
         self.request_elicitation_with_id(request, cx)
@@ -765,11 +763,10 @@ impl ElicitationStore {
 
     pub fn request_elicitation_with_id(
         &mut self,
-        request: impl Into<elicitation::ElicitationRequest>,
+        request: acp_v2::CreateElicitationRequest,
         cx: &mut Context<Self>,
     ) -> Result<(ElicitationEntryId, Task<acp_v2::CreateElicitationResponse>), acp_v2::Error> {
-        let request = request.into();
-        Self::validate_request(&request.request)?;
+        Self::validate_request(&request)?;
         let (id, response_rx) = self.insert_pending_elicitation(request);
         cx.emit(ElicitationStoreEvent::ElicitationRequested(id.clone()));
         cx.notify();
@@ -4003,6 +4000,22 @@ pub enum TerminalProviderEvent {
     },
 }
 
+#[derive(Debug, Clone)]
+pub enum TerminalProviderCommand {
+    WriteInput {
+        terminal_id: acp_v2::TerminalId,
+        bytes: Vec<u8>,
+    },
+    Resize {
+        terminal_id: acp_v2::TerminalId,
+        cols: u16,
+        rows: u16,
+    },
+    Close {
+        terminal_id: acp_v2::TerminalId,
+    },
+}
+
 #[derive(PartialEq, Eq, Debug)]
 pub enum ThreadStatus {
     Unconfirmed,
@@ -4202,7 +4215,10 @@ impl AcpThread {
         Ok(())
     }
 
-    /// Discards child state and cancel grants after a v1 load or a failed v2 resume.
+    /// Ends a history replay into this session, after a successful load or resume. The
+    /// subagents RFD treats the work states and cancel grants that the replay reported for
+    /// subagents as history, outcomes included: each subagent's work state is unconfirmed,
+    /// and it cannot be cancelled, until the agent reports current ones after the response.
     /// Titles and transcripts stay.
     pub fn invalidate_replayed_subagent_state(&mut self, cx: &mut Context<Self>) {
         for subagent in self.subagents.values() {
@@ -4665,7 +4681,6 @@ impl AcpThread {
     pub fn handle_connection_lost(&mut self, cx: &mut Context<Self>) {
         let was_observable = self.activity.ensure_observable().is_ok();
         self.activity.close_observation();
-        self.clear_live_subagent_state(cx);
         let changed = self.submissions.disconnect();
         if !changed.is_empty() {
             for id in changed {
@@ -4716,26 +4731,9 @@ impl AcpThread {
     pub fn handle_session_closed(&mut self, cx: &mut Context<Self>) {
         // Close confirms stopping without inventing an Idle snapshot or ending receipts.
         self.activity.finish_close();
-        self.clear_live_subagent_state(cx);
         self.cancel_generic_permission_requests(cx);
         self.cancel_outstanding_elicitations(cx);
-        for subagent in self.subagents.values() {
-            subagent.update(cx, |subagent, cx| subagent.handle_session_closed(cx));
-        }
         cx.notify();
-    }
-
-    fn clear_live_subagent_state(&mut self, cx: &mut Context<Self>) {
-        if matches!(
-            self.submissions.transport(),
-            SubmissionTransport::AgentOwned
-        ) && let Some(association) = &mut self.subagent_association
-        {
-            association.can_cancel = false;
-            if self.foreground_activity().is_active() {
-                self.clear_session_state(cx).log_err();
-            }
-        }
     }
 
     fn register_submission(
@@ -4881,19 +4879,6 @@ impl AcpThread {
         }
     }
 
-    pub fn update_v2_subagent_state(
-        &mut self,
-        state: acp_v2::StateUpdate,
-        cx: &mut Context<Self>,
-    ) -> Result<()> {
-        // The agent can send the same state on the child's stream and on the
-        // parent's. A second copy is not another outcome.
-        if self.foreground_state() == Some(&state) {
-            return Ok(());
-        }
-        self.update_session_state(state, cx)
-    }
-
     pub fn update_session_state(
         &mut self,
         state: acp_v2::StateUpdate,
@@ -4961,15 +4946,12 @@ impl AcpThread {
                     stop_reason: stop_reason.clone(),
                 });
             }
+            // A subagent's work can stop because Zed cancelled an ancestor. Its requests stay
+            // answerable until it reports that, and then go as if Zed had cancelled it.
             if self.subagent_association.is_some()
                 && matches!(stop_reason, Some(acp_v2::StopReason::Cancelled))
             {
-                if self.connection.answers_permission_requests_on_cancel() {
-                    self.cancel_local_actions(RequestPermissionOutcome::Cancelled, cx);
-                } else if was_in_progress {
-                    // Only the agent knows which requests are still needed by background work.
-                    self.mark_foreground_tool_calls_cancelled(cx);
-                }
+                self.cancel_local_actions(RequestPermissionOutcome::Cancelled, cx);
             }
         }
         if previous != self.foreground_activity() {
@@ -7149,7 +7131,7 @@ impl AcpThread {
 
     pub fn request_elicitation(
         &mut self,
-        request: impl Into<elicitation::ElicitationRequest>,
+        request: acp_v2::CreateElicitationRequest,
         cx: &mut Context<Self>,
     ) -> Result<Task<acp_v2::CreateElicitationResponse>, acp_v2::Error> {
         self.request_elicitation_with_id(request, cx)
@@ -7158,11 +7140,10 @@ impl AcpThread {
 
     pub fn request_elicitation_with_id(
         &mut self,
-        request: impl Into<elicitation::ElicitationRequest>,
+        request: acp_v2::CreateElicitationRequest,
         cx: &mut Context<Self>,
     ) -> Result<(ElicitationEntryId, Task<acp_v2::CreateElicitationResponse>), acp_v2::Error> {
-        let request = request.into();
-        ElicitationStore::validate_request(&request.request)?;
+        ElicitationStore::validate_request(&request)?;
 
         let (id, response_rx) = self.elicitations.insert_pending_elicitation(request);
         self.push_entry(AgentThreadEntry::Elicitation(id.clone()), cx);
@@ -7880,11 +7861,6 @@ impl AcpThread {
                 || self.has_unsettled_submissions()
             {
                 self.connection.cancel(self.session_id(), cx)?;
-                if self.activity.in_progress()
-                    && !self.connection.answers_permission_requests_on_cancel()
-                {
-                    self.mark_foreground_tool_calls_cancelled(cx);
-                }
             }
             if self.connection.answers_permission_requests_on_cancel() {
                 if self.subagent_association.is_some() {
@@ -8021,39 +7997,6 @@ impl AcpThread {
             self.cancel_permission_request_with_outcome(id, outcome.clone(), cx);
         }
         self.cancel_outstanding_elicitations(cx);
-    }
-
-    fn mark_foreground_tool_calls_cancelled(&mut self, cx: &mut Context<Self>) {
-        let background = self
-            .activity
-            .state()
-            .and_then(|state| state.background())
-            .unwrap_or_default();
-        for (index, entry) in self
-            .entries
-            .iter_mut()
-            .enumerate()
-            .skip(self.activity.first_entry_index())
-        {
-            let AgentThreadEntry::ToolCall(call) = entry else {
-                continue;
-            };
-            if matches!(
-                call.underlying_status(),
-                ToolCallStatus::Pending | ToolCallStatus::InProgress | ToolCallStatus::Paused
-            ) && !background.iter().any(|item| match item {
-                acp_v2::BackgroundWork::ToolCall(item) => item.tool_call_id == call.id,
-                acp_v2::BackgroundWork::Terminal(item) => call
-                    .terminals()
-                    .any(|terminal| terminal.read(cx).id() == &item.terminal_id),
-                _ => false,
-            }) {
-                // This is a display hint. The next reported status replaces it.
-                call.set_local_status(ToolCallStatus::Canceled);
-                cx.emit(AcpThreadEvent::EntryUpdated(index));
-                cx.notify();
-            }
-        }
     }
 
     fn mark_pending_entries_as_canceled(
@@ -8210,9 +8153,11 @@ impl AcpThread {
             let buffer = load.await?;
 
             let snapshot = if reuse_shared_snapshot {
-                this.read_with(cx, |this, _| this.shared_buffers.get(&buffer).cloned())
-                    .log_err()
-                    .flatten()
+                this.read_with(cx, |this, _| {
+                    this.shared_buffers.get(&buffer.clone()).cloned()
+                })
+                .log_err()
+                .flatten()
             } else {
                 None
             };

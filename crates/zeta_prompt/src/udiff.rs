@@ -146,7 +146,7 @@ pub fn find_context_candidates(text: &str, hunk: &mut Hunk) -> Vec<usize> {
         return candidates;
     }
 
-    if hunk.context.ends_with('\n') {
+    if hunk.context.ends_with('\n') && !hunk.context.is_empty() {
         let old_len = hunk.context.len();
         hunk.context.pop();
         let new_len = hunk.context.len();

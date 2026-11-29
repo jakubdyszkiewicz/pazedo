@@ -445,7 +445,7 @@ impl DispatchTree {
         }
     }
 
-    pub(crate) fn bindings_for_input(
+    fn bindings_for_input(
         &self,
         input: &[Keystroke],
         dispatch_path: &SmallVec<[DispatchNodeId; 32]>,

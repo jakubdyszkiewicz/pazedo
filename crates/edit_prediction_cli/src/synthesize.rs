@@ -44,10 +44,14 @@ struct RepoState {
 
 impl SynthesizeState {
     fn load() -> Self {
-        std::fs::read_to_string(&*SYNTHESIZE_STATE_FILE)
-            .ok()
-            .and_then(|s| serde_json::from_str(&s).ok())
-            .unwrap_or_default()
+        if SYNTHESIZE_STATE_FILE.exists() {
+            std::fs::read_to_string(&*SYNTHESIZE_STATE_FILE)
+                .ok()
+                .and_then(|s| serde_json::from_str(&s).ok())
+                .unwrap_or_default()
+        } else {
+            Self::default()
+        }
     }
 
     fn save(&self) -> Result<()> {

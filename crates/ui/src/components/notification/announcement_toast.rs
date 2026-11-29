@@ -190,7 +190,7 @@ impl Component for AnnouncementToast {
 
         v_flex()
             .gap_6()
-            .child(example_group(examples))
+            .child(example_group(examples).vertical())
             .into_any_element()
     }
 }

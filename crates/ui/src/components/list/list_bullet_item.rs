@@ -107,7 +107,7 @@ impl Component for ListBulletItem {
 
         v_flex()
             .gap_6()
-            .child(example_group(basic_examples))
+            .child(example_group(basic_examples).vertical())
             .into_any_element()
     }
 }

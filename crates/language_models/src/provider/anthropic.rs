@@ -399,17 +399,13 @@ impl LanguageModelClient for AnthropicLanguageModelProvider {
         };
         let request_limiter = self.request_limiters.for_model(&model.id);
         let has_tools = !request.tools.is_empty();
-        let request_id = config.request_id(has_tools);
+        let request_id = config.request_id(has_tools).to_string();
         let mut request = match into_anthropic(
             request,
-            request_id.to_string(),
+            request_id,
             config.default_temperature,
             config.max_output_tokens,
             config.mode.clone(),
-            config
-                .thinking_types
-                .as_ref()
-                .filter(|_| request_id == config.id),
             AnthropicPromptCacheMode::Automatic,
             &PROVIDER_ID,
         ) {
@@ -443,17 +439,13 @@ impl LanguageModelClient for AnthropicLanguageModelProvider {
             Err(error) => return async move { Err(error) }.boxed(),
         };
         let request_limiter = self.request_limiters.for_model(&model.id);
-        let request_id = config.request_id(!request.tools.is_empty());
+        let request_id = config.request_id(!request.tools.is_empty()).to_string();
         let request = into_anthropic(
             request,
-            request_id.to_string(),
+            request_id,
             config.default_temperature,
             config.max_output_tokens,
             config.mode.clone(),
-            config
-                .thinking_types
-                .as_ref()
-                .filter(|_| request_id == config.id),
             AnthropicPromptCacheMode::Automatic,
             &PROVIDER_ID,
         );
@@ -513,7 +505,6 @@ impl LanguageModelClient for AnthropicLanguageModelProvider {
             config.default_temperature,
             config.max_output_tokens,
             config.mode.clone(),
-            config.thinking_types.as_ref(),
             AnthropicPromptCacheMode::Automatic,
             &PROVIDER_ID,
         ) {
@@ -606,7 +597,6 @@ fn available_model_to_anthropic_model(available: &AvailableModel) -> anthropic::
         max_output_tokens: available.max_output_tokens.unwrap_or(4_096),
         default_temperature: available.default_temperature.unwrap_or(1.0),
         mode,
-        thinking_types: None,
         supports_thinking,
         supports_adaptive_thinking,
         supports_images: true,
@@ -975,13 +965,7 @@ mod tests {
             display_name: "Claude Opus 4.6".to_string(),
             max_input_tokens: 1_000_000,
             max_tokens: 128_000,
-            capabilities: Some(anthropic::ModelCapabilities {
-                context_management: Some(anthropic::ContextManagementCapability {
-                    supported: true,
-                    compact_20260112: Some(anthropic::SupportedCapability { supported: true }),
-                }),
-                ..Default::default()
-            }),
+            capabilities: None,
         });
         provider
             .state

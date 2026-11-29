@@ -6363,7 +6363,9 @@ impl ReferenceMultibuffer {
                 let base_buffer = diff.base_text();
 
                 let mut offset = buffer_range.start;
-                let hunks = diff.hunks_intersecting_range(excerpt.range.clone(), buffer);
+                let hunks = diff
+                    .hunks_intersecting_range(excerpt.range.clone(), buffer)
+                    .peekable();
 
                 for hunk in hunks {
                     // Ignore hunks that are outside the excerpt range.

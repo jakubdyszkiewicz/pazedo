@@ -1148,17 +1148,17 @@ impl Render for ConfigureContextServerModal {
                                                 self.render_loading("Connecting Server…")
                                             }
                                             State::AuthRequired { server_id } => {
-                                                self.render_auth_required(server_id, cx)
+                                                self.render_auth_required(&server_id.clone(), cx)
                                             }
                                             State::ClientSecretRequired { server_id, error } => {
                                                 self.render_client_secret_required(
-                                                    server_id,
+                                                    &server_id.clone(),
                                                     error.clone(),
                                                     cx,
                                                 )
                                             }
                                             State::Authenticating { server_id } => {
-                                                self.render_authenticating(server_id, cx)
+                                                self.render_authenticating(&server_id.clone(), cx)
                                             }
                                             State::Error(error) => {
                                                 Self::render_modal_error(error.clone())

@@ -655,7 +655,7 @@ impl Search {
                 matched_buffers += 1;
                 matches += ranges.len();
 
-                tx.send(SearchResult::Buffer { buffer, ranges }).await?;
+                _ = tx.send(SearchResult::Buffer { buffer, ranges }).await?;
             }
             anyhow::Ok(())
         })

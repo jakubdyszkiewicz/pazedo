@@ -1616,7 +1616,7 @@ mod tests {
         fn process_input(term: &mut Term<VoidListener>, c: char) {
             match c {
                 '\t' => term.put_tab(1),
-                c => term.input(c),
+                c @ _ => term.input(c),
             }
         }
 
@@ -1926,7 +1926,7 @@ mod tests {
 
                 match cell.c {
                     '\t' => result.push(' '),
-                    c => result.push(c),
+                    c @ _ => result.push(c),
                 }
             }
 

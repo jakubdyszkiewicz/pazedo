@@ -96,25 +96,14 @@ impl SeatbeltConfigFile {
     /// `protected_file_names` lists file names whose writes are blocked
     /// wherever they appear (see [`ProtectedFileName`]).
     ///
-    /// `paths_disallowing_reads` lists subtrees the command may neither read
-    /// nor write; `paths_allowing_reads` lists subtrees that behave as if none
-    /// of those covered them. Where the two overlap, allowing wins.
-    ///
     /// `allowed_unix_socket_paths` lists Unix domain sockets the command may
     /// connect to for local IPC even when IP network access is otherwise
     /// disabled. This does not permit sending packets to other machines.
-    ///
-    /// `allowed_tcp_ports` lists destination ports the command may open raw
-    /// outbound TCP connections to, on any host, when `permissions.network` is
-    /// [`NetworkAccess::LocalhostPort`]. It is ignored for the other modes.
     pub fn new(
         writable_directories: &[&Path],
         protected_paths: &[&Path],
         protected_file_names: &[ProtectedFileName],
-        paths_disallowing_reads: &[&Path],
-        paths_allowing_reads: &[&Path],
         allowed_unix_socket_paths: &[&Path],
-        allowed_tcp_ports: &[u16],
         permissions: SandboxPermissions,
     ) -> Result<Self> {
         let mut file =
@@ -124,10 +113,7 @@ impl SeatbeltConfigFile {
             writable_directories,
             protected_paths,
             protected_file_names,
-            paths_disallowing_reads,
-            paths_allowing_reads,
             allowed_unix_socket_paths,
-            allowed_tcp_ports,
             permissions,
         )?;
         file.write_all(config.as_bytes())
@@ -162,16 +148,9 @@ impl SeatbeltConfigFile {
 ///   under a writable directory. Contents remain readable.
 /// * `protected_file_names` - File names whose writes should be denied wherever
 ///   they appear (see [`ProtectedFileName`]). Contents remain readable.
-/// * `paths_disallowing_reads` - Subtrees the command may neither read nor write.
-/// * `paths_allowing_reads` - Subtrees that behave as if no path disallowing
-///   reads covered them: readable, and writable where the write rules would
-///   otherwise allow it.
 /// * `allowed_unix_socket_paths` - Unix domain sockets the command may
 ///   connect to for local IPC even when IP network access is otherwise
 ///   disabled. This does not permit sending packets to other machines.
-/// * `allowed_tcp_ports` - Destination ports the command may open raw outbound
-///   TCP connections to, on any host, when `permissions.network` is
-///   [`NetworkAccess::LocalhostPort`]. Ignored for the other modes.
 /// * `permissions` - Sandbox relaxations requested for this command.
 ///
 /// # Returns
@@ -183,20 +162,14 @@ pub fn wrap_invocation(
     writable_directories: &[&Path],
     protected_paths: &[&Path],
     protected_file_names: &[ProtectedFileName],
-    paths_disallowing_reads: &[&Path],
-    paths_allowing_reads: &[&Path],
     allowed_unix_socket_paths: &[&Path],
-    allowed_tcp_ports: &[u16],
     permissions: SandboxPermissions,
 ) -> Result<(String, Vec<String>, SeatbeltConfigFile)> {
     let config_file = SeatbeltConfigFile::new(
         writable_directories,
         protected_paths,
         protected_file_names,
-        paths_disallowing_reads,
-        paths_allowing_reads,
         allowed_unix_socket_paths,
-        allowed_tcp_ports,
         permissions,
     )?;
 
@@ -229,14 +202,10 @@ pub fn wrap_invocation(
 /// allowed) and the standard `/dev/*` write targets are also allowed by
 /// default. Writes to paths in `protected_paths` are denied even when they
 /// would otherwise be writable; contents remain readable. The same holds for
-/// any path whose final component matches one of `protected_file_names`.
-/// Paths in `paths_disallowing_reads` can be neither read nor written, except
-/// inside `paths_allowing_reads`, which behave as if none of those covered
-/// them. Unix
+/// any path whose final component matches one of `protected_file_names`. Unix
 /// domain socket paths in `allowed_unix_socket_paths` are reachable for local
 /// IPC even when IP network access is otherwise blocked. This does not permit
-/// sending packets to other machines. With [`NetworkAccess::LocalhostPort`],
-/// raw outbound TCP to each of `allowed_tcp_ports` is also allowed, on any host.
+/// sending packets to other machines.
 ///
 /// Network access and unrestricted filesystem writes must be requested via
 /// [`SandboxPermissions`].
@@ -247,10 +216,7 @@ fn generate_seatbelt_config(
     writable_directories: &[&Path],
     protected_paths: &[&Path],
     protected_file_names: &[ProtectedFileName],
-    paths_disallowing_reads: &[&Path],
-    paths_allowing_reads: &[&Path],
     allowed_unix_socket_paths: &[&Path],
-    allowed_tcp_ports: &[u16],
     permissions: SandboxPermissions,
 ) -> Result<String> {
     // These paths are already the canonical identities captured once, at
@@ -267,9 +233,10 @@ fn generate_seatbelt_config(
         .iter()
         .map(|path| path.to_path_buf())
         .collect();
-    // Unix socket literals are emitted verbatim too. Seatbelt matches a
-    // `remote unix-socket` literal against the resolved socket path, so only a
-    // canonical path ever matches.
+    // Unlike file paths, Unix socket literals are emitted verbatim: it isn't
+    // guaranteed whether Seatbelt resolves symlinks before matching a
+    // `remote unix-socket` literal, so the caller passes both the path the
+    // child connects to and its canonical form, and we keep them as given.
 
     let mut config = r#"(version 1)
 
@@ -353,29 +320,6 @@ fn generate_seatbelt_config(
 "#
     .to_string();
 
-    // Seatbelt applies the last matching rule, so each allow must follow the
-    // denies for allowing to win.
-    for disallowing in paths_disallowing_reads {
-        let escaped_path = escape_sandbox_path(disallowing)?;
-        config.push_str(&format!(
-            r#"
-; Block reads of a path disallowing reads
-(deny file-read*
-    (subpath "{escaped_path}"))
-"#
-        ));
-    }
-    for allowing in paths_allowing_reads {
-        let escaped_path = escape_sandbox_path(allowing)?;
-        config.push_str(&format!(
-            r#"
-; Allow reads of a path allowing reads
-(allow file-read*
-    (subpath "{escaped_path}"))
-"#
-        ));
-    }
-
     if permissions.allow_fs_write {
         config.push_str(
             r#"
@@ -408,49 +352,6 @@ fn generate_seatbelt_config(
     (subpath "/dev/fd"))
 "#,
         );
-    }
-
-    for disallowing in paths_disallowing_reads {
-        let escaped_path = escape_sandbox_path(disallowing)?;
-        config.push_str(&format!(
-            r#"
-; Block writes to a path disallowing reads
-(deny file-write*
-    (subpath "{escaped_path}"))
-"#
-        ));
-    }
-    // A path allowing reads is writable exactly where it would be if no path
-    // disallowing reads covered it: everywhere with unrestricted writes, otherwise where it overlaps a
-    // writable directory (whichever of the two is nested in the other).
-    let mut writable_allowing_paths: Vec<&Path> = Vec::new();
-    for allowing in paths_allowing_reads {
-        if permissions.allow_fs_write {
-            writable_allowing_paths.push(allowing);
-            continue;
-        }
-        for writable_directory in writable_directories {
-            let overlap = if allowing.starts_with(writable_directory) {
-                *allowing
-            } else if writable_directory.starts_with(allowing) {
-                *writable_directory
-            } else {
-                continue;
-            };
-            if !writable_allowing_paths.contains(&overlap) {
-                writable_allowing_paths.push(overlap);
-            }
-        }
-    }
-    for writable_allowing_path in writable_allowing_paths {
-        let escaped_path = escape_sandbox_path(writable_allowing_path)?;
-        config.push_str(&format!(
-            r#"
-; Allow writes to a path allowing reads
-(allow file-write*
-    (subpath "{escaped_path}"))
-"#
-        ));
     }
 
     for protected_path in &canonical_protected_paths {
@@ -505,28 +406,6 @@ fn generate_seatbelt_config(
 (allow network-bind (local ip "localhost:*"))
 "#,
             ));
-            for allowed_tcp_port in allowed_tcp_ports {
-                config.push_str(&format!(
-                    r#"
-; Allow raw outbound TCP to a granted destination port, on any host
-(allow network-outbound (remote tcp "*:{allowed_tcp_port}"))
-"#,
-                ));
-            }
-            if !allowed_tcp_ports.is_empty() {
-                config.push_str(
-                    r#"
-; A raw TCP grant means the command resolves hostnames itself (the proxy
-; resolves them for proxied requests), and getaddrinfo on macOS asks
-; mDNSResponder over this Unix socket rather than sending DNS packets.
-(allow system-socket
-    (socket-domain AF_UNIX))
-(allow network-outbound
-    (remote unix-socket
-        (literal "/private/var/run/mDNSResponder")))
-"#,
-                );
-            }
         }
     }
 
@@ -659,9 +538,6 @@ mod tests {
             &[],
             &[],
             &[],
-            &[],
-            &[],
-            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -678,9 +554,6 @@ mod tests {
         let dir = PathBuf::from("/Users/test/projects/myproject");
         let config = generate_seatbelt_config(
             &[dir.as_path()],
-            &[],
-            &[],
-            &[],
             &[],
             &[],
             &[],
@@ -706,9 +579,6 @@ mod tests {
             &[],
             &[],
             &[],
-            &[],
-            &[],
-            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -723,9 +593,6 @@ mod tests {
         let dir = PathBuf::from("/Users/test/projects/myproject");
         let config = generate_seatbelt_config(
             &[dir.as_path()],
-            &[],
-            &[],
-            &[],
             &[],
             &[],
             &[],
@@ -762,9 +629,6 @@ mod tests {
             &[],
             &[],
             &[],
-            &[],
-            &[],
-            &[],
             SandboxPermissions {
                 network: NetworkAccess::All,
                 allow_fs_write: false,
@@ -789,10 +653,7 @@ mod tests {
             &[dir.as_path()],
             &[],
             &[],
-            &[],
-            &[],
             &[socket_path.as_path()],
-            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -859,10 +720,7 @@ mod tests {
             &[temp_dir.path()],
             &[],
             &[],
-            &[],
-            &[],
             &[socket_path.as_path(), canonical_socket_path.as_path()],
-            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -888,9 +746,6 @@ mod tests {
         let config = generate_seatbelt_config(
             &[dir.as_path()],
             &[protected.as_path()],
-            &[],
-            &[],
-            &[],
             &[],
             &[],
             SandboxPermissions::default(),
@@ -929,9 +784,6 @@ mod tests {
             ],
             &[dir.as_path()],
             &[protected_file.as_path()],
-            &[],
-            &[],
-            &[],
             &[],
             &[],
             SandboxPermissions::default(),
@@ -978,9 +830,6 @@ mod tests {
             ],
             &[dir.as_path()],
             &[protected_file.as_path()],
-            &[],
-            &[],
-            &[],
             &[],
             &[],
             SandboxPermissions {
@@ -1088,9 +937,6 @@ mod tests {
                     &[],
                     &protected_names,
                     &[],
-                    &[],
-                    &[],
-                    &[],
                     SandboxPermissions {
                         network: NetworkAccess::None,
                         allow_fs_write,
@@ -1152,9 +998,6 @@ mod tests {
             &[],
             &[name],
             &[],
-            &[],
-            &[],
-            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -1182,9 +1025,6 @@ mod tests {
             &[],
             &[],
             &[],
-            &[],
-            &[],
-            &[],
             SandboxPermissions {
                 network: NetworkAccess::All,
                 allow_fs_write: false,
@@ -1206,9 +1046,6 @@ mod tests {
             &[],
             &[],
             &[],
-            &[],
-            &[],
-            &[],
             SandboxPermissions {
                 network: NetworkAccess::LocalhostPort(54321),
                 allow_fs_write: false,
@@ -1220,50 +1057,6 @@ mod tests {
         assert!(config.contains("(allow network-outbound (remote tcp \"localhost:54321\"))"));
         assert!(config.contains("(allow network-bind (local ip \"localhost:*\"))"));
         assert!(!config.contains("(allow network*)"));
-        assert!(!seatbelt_rules_only(&config).contains("mDNSResponder"));
-    }
-
-    #[test]
-    fn test_generate_seatbelt_config_allows_granted_tcp_ports_and_dns_with_proxy() {
-        let config = seatbelt_rules_only(
-            &generate_seatbelt_config(
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                &[22, 5432],
-                SandboxPermissions {
-                    network: NetworkAccess::LocalhostPort(54321),
-                    allow_fs_write: false,
-                },
-            )
-            .unwrap(),
-        );
-
-        assert!(config.contains("(allow network-outbound (remote tcp \"localhost:54321\"))"));
-        assert!(config.contains("(allow network-outbound (remote tcp \"*:22\"))"));
-        assert!(config.contains("(allow network-outbound (remote tcp \"*:5432\"))"));
-        assert!(config.contains("(literal \"/private/var/run/mDNSResponder\")"));
-        assert!(!config.contains("(allow network*)"));
-
-        // Port grants only widen a proxy-restricted network.
-        let blocked = seatbelt_rules_only(
-            &generate_seatbelt_config(
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                &[],
-                &[22],
-                SandboxPermissions::default(),
-            )
-            .unwrap(),
-        );
-        assert!(!blocked.contains("*:22"));
-        assert!(!blocked.contains("mDNSResponder"));
     }
 
     #[test]
@@ -1272,9 +1065,6 @@ mod tests {
         let scratch_dir = PathBuf::from("/private/tmp/zed-agent-command");
         let config = generate_seatbelt_config(
             &[project_dir.as_path(), scratch_dir.as_path()],
-            &[],
-            &[],
-            &[],
             &[],
             &[],
             &[],
@@ -1316,9 +1106,6 @@ mod tests {
             &[],
             &[],
             &[],
-            &[],
-            &[],
-            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -1340,9 +1127,6 @@ mod tests {
             "/bin/sh",
             &["-c".to_string(), "cat /etc/hosts".to_string()],
             &[temp_dir.path()],
-            &[],
-            &[],
-            &[],
             &[],
             &[],
             &[],
@@ -1374,9 +1158,6 @@ mod tests {
             &[],
             &[],
             &[],
-            &[],
-            &[],
-            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -1402,9 +1183,6 @@ mod tests {
             "/bin/sh",
             &["-c".to_string(), "echo test 2>/dev/null".to_string()],
             &[temp_dir.path()],
-            &[],
-            &[],
-            &[],
             &[],
             &[],
             &[],
@@ -1441,9 +1219,6 @@ mod tests {
                 format!("echo 'hello' > '{}'", test_file.display()),
             ],
             &[temp_dir.path()],
-            &[],
-            &[],
-            &[],
             &[],
             &[],
             &[],
@@ -1489,9 +1264,6 @@ mod tests {
             &[],
             &[],
             &[],
-            &[],
-            &[],
-            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -1529,9 +1301,6 @@ mod tests {
             &[],
             &[],
             &[],
-            &[],
-            &[],
-            &[],
             SandboxPermissions::default(),
         )
         .unwrap();
@@ -1564,9 +1333,6 @@ mod tests {
                 format!("echo 'hello' > '{}'", test_file.display()),
             ],
             &[project_dir.path()],
-            &[],
-            &[],
-            &[],
             &[],
             &[],
             &[],
@@ -1608,9 +1374,6 @@ mod tests {
                 format!("echo 'hello' > '{}'", forbidden_file.display()),
             ],
             &[project_dir.path()],
-            &[],
-            &[],
-            &[],
             &[],
             &[],
             &[],

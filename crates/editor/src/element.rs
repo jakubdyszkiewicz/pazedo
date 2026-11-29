@@ -10772,6 +10772,7 @@ pub struct PointForPosition {
     pub next_valid: DisplayPoint,
     pub nearest_valid: DisplayPoint,
     pub exact_unclipped: DisplayPoint,
+    pub column_overshoot_after_line_end: u32,
 }
 
 impl PointForPosition {
@@ -10877,6 +10878,7 @@ impl PositionMap {
             next_valid,
             nearest_valid,
             exact_unclipped,
+            column_overshoot_after_line_end,
         }
     }
 
@@ -10922,6 +10924,7 @@ impl PositionMap {
             next_valid,
             nearest_valid,
             exact_unclipped,
+            column_overshoot_after_line_end,
         }
     }
 }
@@ -11042,6 +11045,13 @@ impl CursorLayout {
             block_text,
             cursor_name: None,
             animated_corners: None,
+        }
+    }
+
+    pub fn bounding_rect(&self, origin: gpui::Point<Pixels>) -> Bounds<Pixels> {
+        Bounds {
+            origin: self.origin + origin,
+            size: size(self.block_width, self.line_height),
         }
     }
 
