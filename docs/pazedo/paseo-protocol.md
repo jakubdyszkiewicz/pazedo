@@ -1,13 +1,48 @@
 # Paseo daemon protocol notes
 
 What `crates/paseo_client` relies on, written against Paseo **0.15.4** (2026-11-14) and
-checked against **0.16.2** (2026-11-21) and **0.17.3** (2026-11-22, see "Changes in 0.17" and
-"Changes in 0.16" below). Sources: the Zod schemas
+checked against **0.16.2** (2026-11-21), **0.17.3** (2026-11-22) and **0.18.1** (2026-11-29;
+see "Changes in 0.18", "Changes in 0.17" and "Changes in 0.16" below). Sources: the Zod schemas
 in npm `@getpaseo/protocol` (`dist/messages.js`), `@getpaseo/client` (`dist/daemon-client.js`),
 and the getpaseo/paseo repository at `42c7b7f` (a 0.15 checkout). "Verified" means observed
 against the isolated test daemon (see [development.md](./development.md)) with `paseo_debug` or
 the live tests; everything else is read from the sources. Unless a section says otherwise,
 what was verified was verified on 0.15.4.
+
+## Changes in 0.18
+
+Compared from the 0.17.3 and 0.18.1 npm packages of `@getpaseo/protocol` and
+`@getpaseo/client`. `protocolVersion` in `hello` is still 1. Everything is additive, and nothing
+pazedo sends or decodes changed shape; client capabilities and the terminal and chunking frame
+layouts are unchanged.
+
+- Nothing affected pazedo. The only client timeout change is 100 s for
+  `fetch_recent_provider_sessions` (the daemon allows 90 s per provider), which pazedo does not
+  send. Diff frames gained two highlight styles, `diffAddition` and `diffDeletion` (indexes 21
+  and 22); pazedo does not subscribe to diffs.
+- The provider manifest marks Copilot `catalogRefresh: "on_demand"` (manifest only, not on the
+  wire). Presumably the daemon no longer refreshes its catalog in the background; not checked
+  how this shows in `get_providers_snapshot`.
+- New, none used by pazedo yet: a network tunnel (feature `networkTunnel`,
+  `network.tunnel.create_ticket.request` returning `{ticket, expiresAtMs}`, then a dedicated
+  binary WebSocket that opens with `tunnel_hello {ticket}` and gets `tunnel_ready` or
+  `tunnel_error`; codec in `@getpaseo/protocol/network-tunnel`); Tailscale control (feature
+  `tailscale`, `daemon.tailscale.set.request {enabled, confirmed?}`, and optional `tailscale`
+  and `extraListeners` on `daemon.get_status.response`, which also takes `includeProviders`);
+  plugin notifications (feature `pluginNotifications`, a `plugin.notification` event that must
+  be subscribed via `session.events.set_subscription`, with an optional `open` target of agent,
+  workspace or screen); notification preferences on `register_push_token` (feature
+  `pushNotificationPreferences`); `machineKind` on `server_info`; `upstreamState`
+  (`tracked`/`none`/`gone`/`unknown`), `pullRemote`, `pushRemote` and `firstPushRemote` on git
+  checkout status; `launchWrap` on providers; `systemPrompt` on agent profiles (creation only);
+  `instructions` in the daemon config's `metadataGeneration` (feature
+  `metadataGenerationInstructions`); `cwd` on `hub.execution.agent.validate.request`; a
+  `hermesProvider` feature; `archiveOnFinish` among the Paseo tool fields.
+
+Verified 2026-11-29 on a 0.18.1 test daemon (its 0.17.3 home migrated in place; backup in
+`~/.paseo-pazedo-test-0.17.3-backup`): the live tests pass, and a dev build loaded the
+directory (4 projects, 30 workspaces, 29 agents) with no Paseo warnings in its log. Not
+verified: agent and terminal tabs against 0.18.1, and Copilot's catalog.
 
 ## Changes in 0.17
 

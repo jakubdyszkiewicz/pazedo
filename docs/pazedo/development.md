@@ -824,10 +824,12 @@ script/pazedo/paseo-test provider ls      # should list mock and mock-slow
 To run the test daemon on a newer Paseo than the installed `/Applications/Paseo.app` (which
 also runs the real daemon and must not be upgraded or restarted for this), unpack the release's
 `Paseo-<version>-arm64.zip` from GitHub somewhere else and point `PASEO_APP` at it when starting
-the daemon; the CLI commands below work against it without `PASEO_APP`. Since 2026-11-22 the
-test daemon runs 0.17.3 this way, from `~/dev/research/paseo-app-0.17.3/Paseo.app` (0.16.2 from
-2026-11-21). Its home before each upgrade is backed up in `~/.paseo-pazedo-test-0.15.4-backup`
-and `~/.paseo-pazedo-test-0.16.2-backup`:
+the daemon; the CLI commands below work against it without `PASEO_APP`. From 2026-11-22 the
+test daemon ran 0.17.3 this way, from `~/dev/research/paseo-app-0.17.3/Paseo.app` (0.16.2 from
+2026-11-21). Since 2026-11-29 it runs 0.18.1 from the installed `/Applications/Paseo.app`
+(started as above, without `PASEO_APP`), as that is the version installed. Its home before each
+upgrade is backed up in `~/.paseo-pazedo-test-0.15.4-backup`, `~/.paseo-pazedo-test-0.16.2-backup`
+and `~/.paseo-pazedo-test-0.17.3-backup`:
 
 ```sh
 (cd ~/.paseo-pazedo-test && PASEO_APP=~/dev/research/paseo-app-0.17.3/Paseo.app \

@@ -11,7 +11,7 @@ use collections::BTreeMap;
 use serde::{Deserialize, Deserializer, Serialize, de::DeserializeOwned};
 use serde_json::Value;
 
-pub const PASEO_PROTOCOL_PACKAGE_VERSION: &str = "0.17.3";
+pub const PASEO_PROTOCOL_PACKAGE_VERSION: &str = "0.18.1";
 pub const PROTOCOL_VERSION: u32 = 1;
 
 /// A session request that the daemon answers with exactly one correlated response.
