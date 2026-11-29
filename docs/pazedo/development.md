@@ -129,6 +129,13 @@ installation token lasts an hour, less than a build plus upload can take. The ap
 and passes `codesign --verify --deep --strict`, and the draft has the 185 MB zip. A debug build
 of 181 GB had filled the 238 GB build disk during the merge; deleting `target/debug` freed it.
 
+0.1.3 (2026-11-29, built from `2f2b9d3a4d`), the first release on a stable Zed (1.30.2) and on
+Paseo 0.18.1, was built the same way: `bundle` took 40 min after the move to Zed's stable
+branch, then `release --skip-build` created the draft with the 194 MB zip, whose sha256 GitHub
+computed the same as the local file's. The app reports 0.1.3 and passes `codesign --verify
+--deep --strict`. Not verified: launching the release app (only the debug build was run, and
+this session could not capture the screen).
+
 The cask uses Homebrew 7's `postflight_steps` to run `xattr -dr com.apple.quarantine` on the
 installed app, and lists Pazedo's folders for `brew uninstall --zap`. Verified 2026-11-29 with
 0.1.2 and Homebrew 7.0.17, on the cask written to a local copy of the tap and tapped under
