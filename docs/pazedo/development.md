@@ -455,6 +455,12 @@ contains "claude", "codex" or "opencode" (so "Claude (Work)" counts), else a spa
 an inactive tab) put the ids on the clipboard, and both renames showed in the tabs at once. The
 icons are unit-tested only; the test daemon's agents are all `mock`.
 
+A new agent starts in its provider's default mode as the daemon reports it (`defaultModeId`
+in the providers snapshot; Claude's is Auto mode, Codex's Auto-review), sent as `modeId` when
+the agent is created. Without it the daemon started Claude agents in Always Ask. Verified
+2026-11-30 by the user in a dev build against the test daemon: a new Claude agent started in
+Auto mode. Claude's default of `auto` was checked with `paseo provider ls` on both daemons.
+
 ### Context ring
 
 An agent tab shows Zed's context ring next to the message box's model picker, with the context

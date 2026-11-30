@@ -424,10 +424,20 @@ impl AgentConnection for PaseoConnection {
             .borrow_mut()
             .take()
             .unwrap_or_else(NewAgent::from_env);
+        // Without a mode the daemon starts the provider in its own initial mode (Claude: Always
+        // Ask), not the default it advertises (Claude: auto), which Paseo's app sends.
+        let mode_id = self
+            .store
+            .read(cx)
+            .providers()
+            .iter()
+            .find(|provider| provider.provider == new_agent.provider)
+            .and_then(|provider| provider.default_mode_id.clone());
         let request = CreateAgent {
             config: AgentSessionConfig {
                 provider: new_agent.provider,
                 cwd,
+                mode_id,
                 model: new_agent.model,
                 ..Default::default()
             },

@@ -284,6 +284,10 @@ holds the next chunk of text (verified; history entries are merged). Other strea
   until they have probed their models. A client that advertises `all_providers` also gets the
   dev-only `mock` provider on a dev daemon; one that does not (like a bare probe) does not.
 - An agent snapshot carries `model`, `currentModeId` and `availableModes`.
+- `create_agent_request` without `config.modeId` does not use the provider's `defaultModeId`:
+  Claude reports `defaultModeId: "auto"` (both daemons, `paseo provider ls`, 2026-11-30), yet
+  agents Pazedo created without a mode started in Always Ask (reported by the user). Pazedo
+  sends the provider's `defaultModeId`, as Paseo's app evidently does.
 - `set_agent_model_request {agentId, modelId}` and `set_agent_mode_request {agentId, modeId}`
   answer with `{agentId, accepted, error}`.
 - `fetch_agent_timeline_request.limit` counts timeline rows, not projected entries: a limit of
