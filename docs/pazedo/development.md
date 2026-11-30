@@ -430,8 +430,12 @@ main.rs.
 
 A click on a file selects it, and a click on the selected file (or a double click) opens it:
 `"project_panel": { "open_files_on_click": "when_selected" }`, Pazedo's default; `"always"` opens
-on every click, as in Zed. Folders still open and close on the first click. Verified 2026-11-16
-in a dev build: a click on main.rs only selected it, the next click opened it. Synthetic clicks
+on every click, as in Zed. With `when_selected` a click on a folder (its arrow included) only
+selects it too, and a double click opens or closes it; a click on the selected folder does
+nothing, because the first click of a double click would otherwise toggle it back. The keys
+(left, right, enter) and alt-double-click (open or close everything under it) work as before.
+Verified 2026-11-16 in a dev build: a click on main.rs only selected it, the next click opened
+it. Folders since 2026-11-30, covered by `test_folders_toggle_on_double_click`. Synthetic clicks
 need a click state of 1 (`script/pazedo/click.swift` sets it), or apps see a click count of 0.
 
 ### Agent and terminal tabs

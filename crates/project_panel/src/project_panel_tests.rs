@@ -192,6 +192,64 @@ async fn test_opening_file(cx: &mut gpui::TestAppContext) {
     });
 }
 
+// Pazedo: with `open_files_on_click: when_selected`, a click only selects a folder.
+#[gpui::test]
+async fn test_folders_toggle_on_double_click(cx: &mut gpui::TestAppContext) {
+    init_test_with_editor(cx);
+    cx.update(|cx| {
+        cx.update_global::<SettingsStore, _>(|store, cx| {
+            store.update_user_settings(cx, |settings| {
+                settings.project_panel.get_or_insert_default().open_files_on_click =
+                    Some(settings::ProjectPanelOpenFilesOnClick::WhenSelected);
+            });
+        });
+    });
+
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(
+        path!("/src"),
+        json!({ "test": { "first.rs": "" }, "other": { "second.rs": "" } }),
+    )
+    .await;
+    let project = Project::test(fs.clone(), [path!("/src").as_ref()], cx).await;
+    let (window, panel) = create_drag_test_panel(&project, cx);
+    let cx = &mut VisualTestContext::from_window(window, cx);
+
+    click_project_entry(&panel, "src/test", Modifiers::none(), cx);
+    assert_eq!(
+        visible_entries_as_strings(&panel, 0..10, cx),
+        &["v src", "    > other", "    > test  <== selected"],
+        "a click selects the folder without opening it"
+    );
+    click_project_entry(&panel, "src/test", Modifiers::none(), cx);
+    assert_eq!(
+        visible_entries_as_strings(&panel, 0..10, cx),
+        &["v src", "    > other", "    > test  <== selected"],
+        "so does a click on the selected folder"
+    );
+
+    click_project_entry(&panel, "src/other", Modifiers::none(), cx);
+    click_project_entry_with_count(&panel, "src/other", Modifiers::none(), 2, cx);
+    assert_eq!(
+        visible_entries_as_strings(&panel, 0..10, cx),
+        &[
+            "v src",
+            "    v other  <== selected",
+            "          second.rs",
+            "    > test",
+        ],
+        "a double click opens it"
+    );
+
+    click_project_entry(&panel, "src/other", Modifiers::none(), cx);
+    click_project_entry_with_count(&panel, "src/other", Modifiers::none(), 2, cx);
+    assert_eq!(
+        visible_entries_as_strings(&panel, 0..10, cx),
+        &["v src", "    > other  <== selected", "    > test"],
+        "and another closes it"
+    );
+}
+
 #[gpui::test]
 async fn test_opening_file_with_project_panel_previews_disabled(cx: &mut gpui::TestAppContext) {
     init_test_with_editor(cx);
@@ -11493,6 +11551,17 @@ fn click_project_entry(
     modifiers: Modifiers,
     cx: &mut VisualTestContext,
 ) {
+    click_project_entry_with_count(panel, path, modifiers, 1, cx);
+}
+
+// Pazedo: a click count, for double clicks.
+fn click_project_entry_with_count(
+    panel: &Entity<ProjectPanel>,
+    path: &str,
+    modifiers: Modifiers,
+    click_count: usize,
+    cx: &mut VisualTestContext,
+) {
     let entry_id = find_project_entry(panel, path, cx).expect("clicked entry should exist");
     cx.update(|window, cx| window.draw(cx).clear(cx));
     let position = panel.read_with(cx, |panel, cx| {
@@ -11522,7 +11591,19 @@ fn click_project_entry(
             + scroll.base_handle.offset()
             + point(bounds.size.width / 2., item_height * (index as f32 + 0.5))
     });
-    cx.simulate_click(position, modifiers);
+    cx.simulate_event(gpui::MouseDownEvent {
+        position,
+        modifiers,
+        button: gpui::MouseButton::Left,
+        click_count,
+        first_mouse: false,
+    });
+    cx.simulate_event(gpui::MouseUpEvent {
+        position,
+        modifiers,
+        button: gpui::MouseButton::Left,
+        click_count,
+    });
     cx.run_until_parked();
 }
 

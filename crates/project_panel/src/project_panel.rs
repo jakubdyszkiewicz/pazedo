@@ -6610,6 +6610,17 @@ impl ProjectPanel {
                             });
                             return;
                         }
+                        // Pazedo: a click only selects the folder; a double click opens or
+                        // closes it. Unlike a file, a click on the selected folder doesn't, or
+                        // the first click of a double click would toggle it back.
+                        if ProjectPanelSettings::get_global(cx).open_files_on_click
+                            == settings::ProjectPanelOpenFilesOnClick::WhenSelected
+                            && event.click_count() != 2
+                        {
+                            project_panel.selection = Some(selection);
+                            cx.notify();
+                            return;
+                        }
                         if event.modifiers().alt {
                             project_panel.toggle_expand_all(entry_id, window, cx);
                         } else {

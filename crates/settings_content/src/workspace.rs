@@ -920,7 +920,7 @@ pub struct ProjectPanelSettingsContent {
     ///
     /// Default: false
     pub git_status_indicator: Option<bool>,
-    /// Pazedo: when a click on a file opens it.
+    /// Pazedo: when a click on a file opens it, or on a folder opens or closes it.
     ///
     /// Default: always
     pub open_files_on_click: Option<ProjectPanelOpenFilesOnClick>,
@@ -943,11 +943,12 @@ pub struct ProjectPanelSettingsContent {
 )]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectPanelOpenFilesOnClick {
-    /// Every click opens the file.
+    /// Every click opens the file, or opens or closes the folder.
     #[default]
     Always,
     /// A click on a file that isn't selected only selects it; a click on the selected file, or a
-    /// double click, opens it.
+    /// double click, opens it. A click on a folder only selects it; a double click opens or
+    /// closes it.
     WhenSelected,
 }
 
