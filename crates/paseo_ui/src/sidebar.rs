@@ -67,37 +67,99 @@ gpui::actions!(
     ]
 );
 
-/// Lets [`RevealActiveWorkspace`] work from anywhere in a window, not only in the sidebar.
+/// Actions on a Paseo workspace for the command palette. In the focused sidebar they act on the
+/// selected workspace row, anywhere else on the open workspace.
+pub mod workspace_actions {
+    gpui::actions!(
+        paseo,
+        [
+            /// Starts a new Paseo workspace in the project of the open workspace (in the
+            /// sidebar, of the selected row).
+            NewWorkspace,
+            /// Renames the open Paseo workspace (in the sidebar, the selected one), editing its
+            /// title in the sidebar like its pencil button.
+            RenameWorkspace,
+            /// Archives the open Paseo workspace (in the sidebar, the selected one), after asking.
+            ArchiveWorkspace
+        ]
+    );
+}
+
+/// Lets [`RevealActiveWorkspace`] and the [`workspace_actions`] work from anywhere in a window,
+/// not only in the sidebar.
 pub(crate) fn init(cx: &mut App) {
     cx.observe_new(|workspace: &mut workspace::Workspace, _window, _cx| {
         workspace.register_action(|workspace, _: &RevealActiveWorkspace, window, cx| {
-            let Some(multi_workspace) = workspace.multi_workspace().and_then(WeakEntity::upgrade)
-            else {
-                return;
-            };
-            // Opening the sidebar updates every workspace, this one included.
-            window.defer(cx, move |window, cx| {
-                multi_workspace.update(cx, |multi_workspace, cx| {
-                    let sidebar_is_focused = multi_workspace.sidebar_open()
-                        && multi_workspace.sidebar().is_some_and(|sidebar| {
-                            sidebar.focus_handle(cx).contains_focused(window, cx)
-                        });
-                    // Opens and focuses it, remembering the focus for escape to go back to.
-                    if !sidebar_is_focused {
-                        multi_workspace.focus_sidebar(window, cx);
-                    }
-                });
-                let sidebar = multi_workspace
-                    .read(cx)
-                    .sidebar()
-                    .and_then(|sidebar| sidebar.to_any().downcast::<PaseoSidebar>().ok());
-                if let Some(sidebar) = sidebar {
-                    sidebar.update(cx, |sidebar, cx| sidebar.reveal_active_workspace(cx));
-                }
+            with_focused_sidebar(workspace, window, cx, |sidebar, _window, cx| {
+                sidebar.reveal_active_workspace(cx)
             });
         });
+        workspace.register_action(
+            |workspace, _: &workspace_actions::NewWorkspace, window, cx| {
+                with_focused_sidebar(workspace, window, cx, |sidebar, window, cx| {
+                    sidebar.new_workspace_for_open_workspace(window, cx)
+                });
+            },
+        );
+        workspace.register_action(
+            |workspace, _: &workspace_actions::RenameWorkspace, window, cx| {
+                with_focused_sidebar(workspace, window, cx, |sidebar, window, cx| {
+                    sidebar.rename_target_workspace(false, window, cx)
+                });
+            },
+        );
+        workspace.register_action(
+            |workspace, _: &workspace_actions::ArchiveWorkspace, window, cx| {
+                let Some(sidebar) = workspace
+                    .multi_workspace()
+                    .and_then(WeakEntity::upgrade)
+                    .and_then(|multi_workspace| multi_workspace.read(cx).sidebar())
+                    .and_then(|sidebar| sidebar.to_any().downcast::<PaseoSidebar>().ok())
+                else {
+                    return;
+                };
+                // The sidebar may be closed; archiving only asks, in a prompt.
+                window.defer(cx, move |window, cx| {
+                    sidebar.update(cx, |sidebar, cx| {
+                        sidebar.archive_target_workspace(false, window, cx)
+                    });
+                });
+            },
+        );
     })
     .detach();
+}
+
+/// Opens and focuses the window's sidebar, then runs `f` on it.
+fn with_focused_sidebar(
+    workspace: &workspace::Workspace,
+    window: &mut Window,
+    cx: &mut Context<workspace::Workspace>,
+    f: impl FnOnce(&mut PaseoSidebar, &mut Window, &mut Context<PaseoSidebar>) + 'static,
+) {
+    let Some(multi_workspace) = workspace.multi_workspace().and_then(WeakEntity::upgrade) else {
+        return;
+    };
+    // Opening the sidebar updates every workspace, this one included.
+    window.defer(cx, move |window, cx| {
+        multi_workspace.update(cx, |multi_workspace, cx| {
+            let sidebar_is_focused = multi_workspace.sidebar_open()
+                && multi_workspace
+                    .sidebar()
+                    .is_some_and(|sidebar| sidebar.focus_handle(cx).contains_focused(window, cx));
+            // Opens and focuses it, remembering the focus for escape to go back to.
+            if !sidebar_is_focused {
+                multi_workspace.focus_sidebar(window, cx);
+            }
+        });
+        let sidebar = multi_workspace
+            .read(cx)
+            .sidebar()
+            .and_then(|sidebar| sidebar.to_any().downcast::<PaseoSidebar>().ok());
+        if let Some(sidebar) = sidebar {
+            sidebar.update(cx, |sidebar, cx| f(sidebar, window, cx));
+        }
+    });
 }
 
 enum RenameTarget {
@@ -707,6 +769,70 @@ impl PaseoSidebar {
         cx.notify();
     }
 
+    /// The workspace a [`workspace_actions`] action acts on: from the sidebar the selected
+    /// workspace row, if one is selected, otherwise the open workspace.
+    fn target_workspace(
+        &self,
+        from_sidebar: bool,
+        cx: &App,
+    ) -> Option<(Entity<PaseoStore>, String)> {
+        if from_sidebar && let Some(SidebarEntry::Workspace(key)) = &self.selected_entry {
+            let store = self
+                .stores(cx)
+                .into_iter()
+                .find(|store| store.entity_id() == key.daemon)?;
+            return Some((store, key.id.clone()));
+        }
+        self.highlighted_workspace(cx)
+    }
+
+    fn rename_target_workspace(
+        &mut self,
+        from_sidebar: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some((store, workspace_id)) = self.target_workspace(from_sidebar, cx) else {
+            return;
+        };
+        self.type_ahead.end();
+        let key = DaemonItemKey::new(&store, &workspace_id);
+        if self.hidden_workspaces.contains_key(&key) {
+            self.reveal_active_workspace(cx);
+        }
+        self.selected_entry = Some(SidebarEntry::Workspace(key));
+        self.scroll_to_selection = true;
+        self.start_rename(&store, &workspace_id, window, cx);
+    }
+
+    fn archive_target_workspace(
+        &mut self,
+        from_sidebar: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some((store, workspace_id)) = self.target_workspace(from_sidebar, cx) {
+            self.archive_workspace(&store, &workspace_id, window, cx);
+        }
+    }
+
+    fn new_workspace_for_open_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((store, workspace_id)) = self.highlighted_workspace(cx) else {
+            return;
+        };
+        let Some(workspace) = store.read(cx).workspace(&workspace_id).cloned() else {
+            return;
+        };
+        self.new_workspace(
+            store,
+            workspace.project_id,
+            workspace.project_display_name.into(),
+            workspace.project_root_path,
+            window,
+            cx,
+        );
+    }
+
     fn toggle_grouping(
         &mut self,
         _: &ToggleGrouping,
@@ -817,6 +943,13 @@ impl PaseoSidebar {
             let id = active_workspace_id(&store_ref.project_groups(), &directory, selected)?;
             Some((store.clone(), id))
         })
+    }
+
+    /// The workspace being renamed in place and the name in the rename editor.
+    #[cfg(test)]
+    pub(crate) fn renaming(&self, cx: &App) -> Option<(String, String)> {
+        let RenameTarget::Workspace(_, workspace_id) = self.renaming.as_ref()?;
+        Some((workspace_id.clone(), self.rename_editor.read(cx).text(cx)))
     }
 
     #[cfg(test)]
@@ -2723,6 +2856,21 @@ impl Render for PaseoSidebar {
             .on_action(cx.listener(|this, _: &RevealActiveWorkspace, _window, cx| {
                 this.reveal_active_workspace(cx)
             }))
+            .on_action(cx.listener(
+                |this, _: &workspace_actions::NewWorkspace, window, cx| {
+                    this.new_workspace_for_selection(&NewWorkspace, window, cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &workspace_actions::RenameWorkspace, window, cx| {
+                    this.rename_target_workspace(true, window, cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &workspace_actions::ArchiveWorkspace, window, cx| {
+                    this.archive_target_workspace(true, window, cx)
+                },
+            ))
             .on_key_down(cx.listener(Self::type_ahead_key))
             .font(ui_font)
             .map(|this| match window.window_decorations() {

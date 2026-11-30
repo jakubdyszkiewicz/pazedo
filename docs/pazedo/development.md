@@ -369,6 +369,20 @@ sidebar updates every workspace). Covered by
 `test_revealing_the_open_workspace_expands_its_project`, which dispatches the action; build 20
 bound `cmd-shift-0`, which did nothing.
 
+The command palette has `paseo: new workspace`, `paseo: rename workspace` and `paseo: archive
+workspace` (`paseo::NewWorkspace`, `paseo::RenameWorkspace`, `paseo::ArchiveWorkspace`, no
+default keys). In the focused sidebar they act on the selected workspace row (new workspace: the
+selected project row too, as cmd-n does), anywhere else on the open workspace. New and rename
+open and focus the sidebar: new opens the project's new-workspace picker and then renames, as
+the + button does, and rename reveals the workspace's row and edits its title in place, as the
+pencil button does. Archive asks first, with the same question as the row's menu, and leaves the
+sidebar as it is. Like reveal, the window-wide handlers are registered on every Zed workspace.
+Covered by `test_revealing_the_open_workspace_expands_its_project` (2026-11-30): rename from the
+editor pane opens the sidebar and edits the open workspace's title with its name selected, and
+rename in the sidebar edits the selected row instead. Not verified in a dev build: the session
+that added them had no Screen Recording or Accessibility permission. New and archive have no
+test either.
+
 cmd-shift-minus (`paseo_sidebar::CollapseAll`, bound as `cmd-_` in `PaseoSidebar` only)
 collapses every project, or every status section when grouping by status; a selected workspace
 hands the selection to its header. Verified 2026-11-16 in a dev build with the real key: all four

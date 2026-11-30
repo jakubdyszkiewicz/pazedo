@@ -561,7 +561,7 @@ async fn test_revealing_the_open_workspace_expands_its_project(cx: &mut TestAppC
     let project = Project::test(fs, [path!("/sandbox").as_ref()], cx).await;
     let (multi_workspace, cx) =
         cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
-    let (sidebar, _store) = sidebar_with_directory(&multi_workspace, cx);
+    let (sidebar, store) = sidebar_with_directory(&multi_workspace, cx);
     multi_workspace.update(cx, |multi_workspace, cx| {
         multi_workspace.register_sidebar(sidebar.clone(), cx);
     });
@@ -637,6 +637,42 @@ async fn test_revealing_the_open_workspace_expands_its_project(cx: &mut TestAppC
     press(&crate::sidebar::RevealActiveWorkspace, cx);
     assert!(sidebar_is_focused(cx), "revealing again keeps the focus");
     assert_eq!(selected(cx).as_deref(), Some("workspace wks_second"));
+
+    // Renaming from the editor opens the sidebar and edits the open workspace's title there.
+    press(&crate::sidebar::CollapseAll, cx);
+    press(&menu::Cancel, cx);
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        multi_workspace.close_sidebar(window, cx);
+    });
+    focus_editor_pane(cx);
+    press(&crate::sidebar::workspace_actions::RenameWorkspace, cx);
+    assert!(
+        multi_workspace.read_with(cx, |multi_workspace, _| multi_workspace.sidebar_open()),
+        "renaming opens the sidebar"
+    );
+    assert_eq!(selected(cx).as_deref(), Some("workspace wks_second"));
+    let (renaming, name) = sidebar
+        .read_with(cx, |sidebar, cx| sidebar.renaming(cx))
+        .expect("the open workspace is being renamed");
+    assert_eq!(renaming, "wks_second");
+    let expected_name = store.read_with(cx, |store, _| {
+        store
+            .workspace("wks_second")
+            .map(|workspace| workspace.name.clone())
+    });
+    assert_eq!(Some(name), expected_name, "the editor starts from its name");
+
+    // In the sidebar, it renames the selected workspace instead.
+    assert!(sidebar_is_focused(cx), "the rename editor has the focus");
+    press(&editor::actions::Cancel, cx);
+    assert!(sidebar_is_focused(cx), "cancelling the rename keeps the sidebar focused");
+    press(&menu::SelectNext, cx);
+    assert_eq!(selected(cx).as_deref(), Some("workspace wks_first"));
+    press(&crate::sidebar::workspace_actions::RenameWorkspace, cx);
+    let (renaming, _) = sidebar
+        .read_with(cx, |sidebar, cx| sidebar.renaming(cx))
+        .expect("the selected workspace is being renamed");
+    assert_eq!(renaming, "wks_first");
 }
 
 #[gpui::test]
