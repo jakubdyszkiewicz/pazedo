@@ -136,6 +136,11 @@ computed the same as the local file's. The app reports 0.1.3 and passes `codesig
 --deep --strict`. Not verified: launching the release app (only the debug build was run, and
 this session could not capture the screen).
 
+0.1.4 (2026-12-03, built from `3343c6f6fa`) was built with `bundle` (about 30 min), then released
+with `release --skip-build`; the draft was published through GitHub's API and `tap` pushed the
+cask. The 194 MB zip's sha256 on GitHub matches the local file's, and the app reports 0.1.4 and
+passes `codesign --verify --deep --strict`. Not verified: launching the release app.
+
 The cask uses Homebrew 7's `postflight_steps` to run `xattr -dr com.apple.quarantine` on the
 installed app, and lists Pazedo's folders for `brew uninstall --zap`. Verified 2026-11-29 with
 0.1.2 and Homebrew 7.0.17, on the cask written to a local copy of the tap and tapped under
