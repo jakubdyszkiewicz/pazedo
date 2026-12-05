@@ -190,3 +190,177 @@ impl PickerDelegate for NewWorkspaceDelegate {
         )
     }
 }
+
+/// A project the new workspace can go in: one daemon's placement of it.
+#[derive(Clone)]
+pub(crate) struct ProjectChoice {
+    pub(crate) store: Entity<PaseoStore>,
+    pub(crate) project_id: String,
+    pub(crate) name: SharedString,
+    pub(crate) root_path: String,
+    /// The daemon's name, for a project on several daemons.
+    pub(crate) host: Option<SharedString>,
+}
+
+type OnProjectConfirm = Rc<dyn Fn(&ProjectChoice, &mut Window, &mut App)>;
+
+/// Picks the project of a new workspace, before [`NewWorkspaceDelegate`] picks where in it.
+pub(crate) struct ProjectPickerDelegate {
+    projects: Vec<ProjectChoice>,
+    /// Indices into `projects`.
+    matches: Vec<usize>,
+    selected_index: usize,
+    /// Selected while there is no query.
+    initial_index: usize,
+    on_confirm: OnProjectConfirm,
+}
+
+/// Opens the project picker in `workspace` with `projects` in the sidebar's order, selecting the
+/// one at `initial_index`.
+pub(crate) fn open_project_picker(
+    workspace: &mut Workspace,
+    projects: Vec<ProjectChoice>,
+    initial_index: usize,
+    on_confirm: impl Fn(&ProjectChoice, &mut Window, &mut App) + 'static,
+    window: &mut Window,
+    cx: &mut Context<Workspace>,
+) {
+    workspace.toggle_modal(window, cx, move |window, cx| {
+        let delegate = ProjectPickerDelegate {
+            matches: (0..projects.len()).collect(),
+            selected_index: initial_index,
+            initial_index,
+            projects,
+            on_confirm: Rc::new(on_confirm),
+        };
+        Picker::uniform_list(delegate, window, cx)
+    });
+}
+
+impl PickerDelegate for ProjectPickerDelegate {
+    type ListItem = ListItem;
+
+    fn name() -> &'static str {
+        "paseo-new-workspace-project"
+    }
+
+    fn match_count(&self) -> usize {
+        self.matches.len()
+    }
+
+    fn selected_index(&self) -> usize {
+        self.selected_index
+    }
+
+    fn set_selected_index(
+        &mut self,
+        ix: usize,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) {
+        self.selected_index = ix;
+    }
+
+    fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
+        "New workspace in project…".into()
+    }
+
+    fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
+        Some(if self.projects.is_empty() {
+            "No Paseo projects".into()
+        } else {
+            "No project matches".into()
+        })
+    }
+
+    fn update_matches(
+        &mut self,
+        query: String,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Task<()> {
+        let query = query.trim();
+        if query.is_empty() {
+            self.matches = (0..self.projects.len()).collect();
+            self.selected_index = self.initial_index;
+            return Task::ready(());
+        }
+        let mut scored: Vec<(i64, usize)> = self
+            .projects
+            .iter()
+            .enumerate()
+            .filter_map(|(index, project)| {
+                let text = match &project.host {
+                    Some(host) => format!("{} {host}", project.name),
+                    None => project.name.to_string(),
+                };
+                type_ahead::score(query, &text).map(|score| (score, index))
+            })
+            .collect();
+        scored.sort_by_key(|(score, _)| std::cmp::Reverse(*score));
+        self.matches = scored.into_iter().map(|(_, index)| index).collect();
+        self.selected_index = 0;
+        Task::ready(())
+    }
+
+    fn confirm(&mut self, _secondary: bool, window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        if let Some(project) = self
+            .matches
+            .get(self.selected_index)
+            .and_then(|index| self.projects.get(*index))
+        {
+            (self.on_confirm)(project, window, cx);
+        }
+        cx.emit(DismissEvent);
+    }
+
+    fn dismissed(&mut self, _window: &mut Window, cx: &mut Context<Picker<Self>>) {
+        cx.emit(DismissEvent);
+    }
+
+    fn render_match(
+        &self,
+        ix: usize,
+        selected: bool,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<Self::ListItem> {
+        let project = self.projects.get(*self.matches.get(ix)?)?;
+        Some(
+            ListItem::new(ix)
+                .inset(true)
+                .spacing(ListItemSpacing::Sparse)
+                .toggle_state(selected)
+                .start_slot(
+                    Icon::new(IconName::Folder)
+                        .size(IconSize::Small)
+                        .color(Color::Muted),
+                )
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .child(Label::new(project.name.clone()).truncate())
+                        .children(project.host.clone().map(|host| {
+                            Label::new(host).size(LabelSize::Small).color(Color::Muted)
+                        })),
+                ),
+        )
+    }
+}
+
+#[cfg(test)]
+pub(crate) fn new_workspace_project_name(picker: &Picker<NewWorkspaceDelegate>) -> SharedString {
+    picker.delegate.project_name.clone()
+}
+
+#[cfg(test)]
+pub(crate) fn project_picker_state(picker: &Picker<ProjectPickerDelegate>) -> (Vec<String>, usize) {
+    let delegate = &picker.delegate;
+    let ids = delegate
+        .matches
+        .iter()
+        .filter_map(|index| delegate.projects.get(*index))
+        .map(|project| project.project_id.clone())
+        .collect();
+    (ids, delegate.selected_index)
+}

@@ -376,17 +376,22 @@ bound `cmd-shift-0`, which did nothing.
 
 The command palette has `paseo: new workspace`, `paseo: rename workspace` and `paseo: archive
 workspace` (`paseo::NewWorkspace`, `paseo::RenameWorkspace`, `paseo::ArchiveWorkspace`, no
-default keys). In the focused sidebar they act on the selected workspace row (new workspace: the
-selected project row too, as cmd-n does), anywhere else on the open workspace. New and rename
-open and focus the sidebar: new opens the project's new-workspace picker and then renames, as
-the + button does, and rename reveals the workspace's row and edits its title in place, as the
-pencil button does. Archive asks first, with the same question as the row's menu, and leaves the
+default keys). In the focused sidebar they act on the selected workspace row, anywhere else on
+the open workspace. New and rename open and focus the sidebar. New first asks for the project:
+a picker of the connected daemons' projects in the sidebar's order (one entry per daemon for a
+project on several, named after the daemon), filtered by typing, with the selected row's project
+(the sidebar) or the open workspace's selected. Then comes the project's local checkout or
+worktree picker, and the new workspace starts renaming, as from the + button (cmd-n in the
+sidebar still skips the project picker). Rename reveals the workspace's row and edits its title
+in place, as the pencil button does. Archive asks first, with the same question as the row's menu, and leaves the
 sidebar as it is. Like reveal, the window-wide handlers are registered on every Zed workspace.
 Covered by `test_revealing_the_open_workspace_expands_its_project` (2026-11-30): rename from the
 editor pane opens the sidebar and edits the open workspace's title with its name selected, and
-rename in the sidebar edits the selected row instead. Not verified in a dev build: the session
-that added them had no Screen Recording or Accessibility permission. New and archive have no
-test either.
+rename in the sidebar edits the selected row instead. The project picker (2026-12-05) is covered
+by `test_next_and_previous_workspace_follow_the_sidebar_order`: it lists both projects with the
+open workspace's selected, and confirming another opens that project's checkout or worktree
+picker. Not verified in a dev build: the sessions that added them could not drive the app.
+Archive has no test.
 
 ctrl-cmd-] and ctrl-cmd-[ (`paseo::NextWorkspace`, `paseo::PreviousWorkspace`, "paseo: next
 workspace" and "paseo: previous workspace" in the command palette) open the workspace after or

@@ -830,6 +830,35 @@ async fn test_next_and_previous_workspace_follow_the_sidebar_order(cx: &mut Test
     );
     press(&menu::Confirm, cx);
     assert_eq!(highlighted(cx).as_deref(), Some("wks_a1"));
+
+    // A new workspace first asks for the project, the open workspace's selected.
+    press(&crate::sidebar::workspace_actions::NextWorkspace, cx);
+    assert_eq!(highlighted(cx).as_deref(), Some("wks_b1"));
+    press(&crate::sidebar::workspace_actions::NewWorkspace, cx);
+    let project_picker = multi_workspace.update(cx, |multi_workspace, cx| {
+        multi_workspace
+            .workspace()
+            .read(cx)
+            .active_modal::<picker::Picker<crate::new_workspace::ProjectPickerDelegate>>(cx)
+            .expect("the project picker is open")
+    });
+    assert_eq!(
+        project_picker.read_with(cx, |picker, _| crate::new_workspace::project_picker_state(picker)),
+        (vec!["prj_alpha".to_string(), "prj_beta".into()], 1)
+    );
+    press(&menu::SelectPrevious, cx);
+    press(&menu::Confirm, cx);
+    let where_picker = multi_workspace.update(cx, |multi_workspace, cx| {
+        multi_workspace
+            .workspace()
+            .read(cx)
+            .active_modal::<picker::Picker<crate::new_workspace::NewWorkspaceDelegate>>(cx)
+            .expect("then the local checkout or worktree picker")
+    });
+    assert_eq!(
+        where_picker.read_with(cx, |picker, _| crate::new_workspace::new_workspace_project_name(picker)),
+        "alpha"
+    );
 }
 
 #[gpui::test]

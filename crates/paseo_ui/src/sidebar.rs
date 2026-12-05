@@ -32,7 +32,7 @@ use workspace::{
 use crate::{
     add_project::{open_add_project_picker, open_clone_project_picker},
     daemon_auth::PasswordPrompt,
-    new_workspace::{NewWorkspaceChoice, open_new_workspace_picker},
+    new_workspace::{NewWorkspaceChoice, ProjectChoice, open_new_workspace_picker, open_project_picker},
     panel::PaseoPanel,
     store::{ConnectionStatus, PaseoDaemons, PaseoStore, ProjectGroup, WorkspaceEntry},
     workspace_switcher::{SwitcherItem, open_workspace_switcher},
@@ -76,8 +76,8 @@ pub mod workspace_actions {
     gpui::actions!(
         paseo,
         [
-            /// Starts a new Paseo workspace in the project of the open workspace (in the
-            /// sidebar, of the selected row).
+            /// Starts a new Paseo workspace: picks its project (the open workspace's selected, or
+            /// in the sidebar the selected row's), then a local checkout or a new worktree.
             NewWorkspace,
             /// Renames the open Paseo workspace (in the sidebar, the selected one), editing its
             /// title in the sidebar like its pencil button.
@@ -107,7 +107,7 @@ pub(crate) fn init(cx: &mut App) {
         workspace.register_action(
             |workspace, _: &workspace_actions::NewWorkspace, window, cx| {
                 with_focused_sidebar(workspace, window, cx, |sidebar, window, cx| {
-                    sidebar.new_workspace_for_open_workspace(window, cx)
+                    sidebar.open_new_workspace_project_picker(false, window, cx)
                 });
             },
         );
@@ -866,21 +866,81 @@ impl PaseoSidebar {
         }
     }
 
-    fn new_workspace_for_open_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((store, workspace_id)) = self.highlighted_workspace(cx) else {
+    fn open_new_workspace_project_picker(
+        &mut self,
+        from_sidebar: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let preselected: Option<(EntityId, String)> = match &self.selected_entry {
+            Some(SidebarEntry::Project(key)) if from_sidebar => {
+                Some((key.daemon, key.id.clone()))
+            }
+            _ => self
+                .target_workspace(from_sidebar, cx)
+                .and_then(|(store, workspace_id)| {
+                    let project_id = store.read(cx).workspace(&workspace_id)?.project_id.clone();
+                    Some((store.entity_id(), project_id))
+                }),
+        };
+        let stores = self.stores(cx);
+        let mut projects = Vec::new();
+        for project in merged_projects(&stores, cx) {
+            let several_daemons = project.placements.len() > 1;
+            for (store, group) in project.placements {
+                // A workspace can only be created on a daemon that is there.
+                if !matches!(store.read(cx).status(), ConnectionStatus::Connected(_)) {
+                    continue;
+                }
+                projects.push(ProjectChoice {
+                    host: several_daemons.then(|| store.read(cx).display_name()),
+                    store,
+                    project_id: group.project_id,
+                    name: project.name.clone(),
+                    root_path: group.root_path.to_string(),
+                });
+            }
+        }
+        let initial_index = preselected
+            .and_then(|(daemon, project_id)| {
+                projects.iter().position(|project| {
+                    project.store.entity_id() == daemon && project.project_id == project_id
+                })
+            })
+            .unwrap_or(0);
+        let Some(multi_workspace) = self.multi_workspace.upgrade() else {
             return;
         };
-        let Some(workspace) = store.read(cx).workspace(&workspace_id).cloned() else {
-            return;
-        };
-        self.new_workspace(
-            store,
-            workspace.project_id,
-            workspace.project_display_name.into(),
-            workspace.project_root_path,
-            window,
-            cx,
-        );
+        let workspace = multi_workspace.read(cx).workspace().clone();
+        let sidebar = cx.entity().downgrade();
+        workspace.update(cx, |workspace, cx| {
+            open_project_picker(
+                workspace,
+                projects,
+                initial_index,
+                move |project, window, cx| {
+                    let project = project.clone();
+                    let sidebar = sidebar.clone();
+                    // The second picker replaces this one, which is being updated here.
+                    window.defer(cx, move |window, cx| {
+                        sidebar
+                            .update(cx, |sidebar, cx| {
+                                sidebar.new_workspace(
+                                    project.store,
+                                    project.project_id,
+                                    project.name,
+                                    project.root_path,
+                                    window,
+                                    cx,
+                                )
+                            })
+                            .ok();
+                    });
+                },
+                window,
+                cx,
+            );
+        });
     }
 
     /// Every workspace in the sidebar's order, collapsed sections included, with its project's
@@ -3088,7 +3148,7 @@ impl Render for PaseoSidebar {
             }))
             .on_action(cx.listener(
                 |this, _: &workspace_actions::NewWorkspace, window, cx| {
-                    this.new_workspace_for_selection(&NewWorkspace, window, cx)
+                    this.open_new_workspace_project_picker(true, window, cx)
                 },
             ))
             .on_action(cx.listener(
