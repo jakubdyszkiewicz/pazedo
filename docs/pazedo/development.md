@@ -60,6 +60,22 @@ script/pazedo/bundle --install      # release build, target/release/Pazedo.app, 
 script/pazedo/bundle --skip-build --install   # re-bundle only
 ```
 
+`--fast` builds with Zed's `release-fast` profile instead (no LTO, 16 codegen units), made
+incremental with limited debug info by the script (Cargo's `CARGO_PROFILE_RELEASE_FAST_*`
+variables, so `Cargo.toml` is unchanged), into `target/release-fast/Pazedo.app`: for test builds.
+`script/pazedo/release` only uses `target/release/Pazedo.app`, so a fast build is never
+published.
+
+Both modes reuse the remote servers when nothing they are built from changed: the script lists
+the repository's crates `remote_server` depends on (`cargo tree`, 99 of them on 2026-12-05; not
+the Paseo crates, `project_panel` or `git_ui`) plus `assets` (the server embeds
+`assets/settings` and `assets/keymaps`), the Cargo files, the toolchain and the release channel,
+and compares them with the commit the servers' version file names. Servers built from a checkout
+with uncommitted changes (version with a timestamp) are always rebuilt. Before this, every build
+rebuilt both servers, because `remote_server`'s build script embeds the commit: on 2026-12-05 a
+build after `paseo_ui` changes took 15 min 40 s for the app and 6 min 50 s and 6 min 56 s for
+the servers.
+
 Measured 2026-11-14 (first release build, `target` on the external disk): 20 min 41 s wall,
 2 h 9 min user CPU, peak RSS 8.2 GB (the thin-LTO link), `target/release` 18 GB, binary 374 MB,
 app 357 MB. The app is ad-hoc signed and on the dev channel (no auto-update).

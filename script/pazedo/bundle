@@ -4,6 +4,12 @@
 #   script/pazedo/bundle                 # build and bundle
 #   script/pazedo/bundle --skip-build    # bundle the existing target/release/pazedo
 #   script/pazedo/bundle --install       # also copy it to ~/Applications/Pazedo.app
+#   script/pazedo/bundle --fast          # for testing: target/release-fast/Pazedo.app
+#
+# --fast builds with Zed's release-fast profile (no LTO, 16 codegen units), made incremental and
+# with limited debug info through Cargo's profile environment variables: much quicker after a
+# change, a little slower to run. Releases use the full release profile; script/pazedo/release
+# only picks up target/release/Pazedo.app.
 #
 # Leaner than Zed's script/bundle-mac, which also builds the CLI, fetches cargo-bundle and git,
 # signs with Zed's identity and makes a DMG. This bundle is ad-hoc signed
@@ -21,9 +27,11 @@
 #
 # Zed's remote servers for the platforms in PAZEDO_REMOTE_SERVER_TARGETS (Linux x86_64 and Apple
 # Silicon macOS by default) go into Contents/Resources/remote_server, built by
-# script/pazedo/remote-server; the app uploads the matching one to SSH hosts. --skip-build
-# reuses the servers built last time. The version file names the build, so hosts get a new
-# server whenever the app changes.
+# script/pazedo/remote-server; the app uploads the matching one to SSH hosts. The version file
+# names the build the servers come from, so hosts get a new server whenever it changes. A build
+# reuses the servers when nothing they are built from changed since: none of the repository's
+# crates the remote server depends on, nor the assets, Cargo files or toolchain. --skip-build
+# always reuses them.
 #
 # The app stays on the "dev" release channel, which never auto-updates; an update from Zed's
 # servers would replace the fork with upstream Zed.
@@ -33,10 +41,12 @@ set -eu
 repo=$(CDPATH= cd -- "$(dirname -- "$0")/../.." && pwd)
 build=true
 install=false
+profile=release
 for argument in "$@"; do
   case "$argument" in
     --skip-build) build=false ;;
     --install) install=true ;;
+    --fast) profile=release-fast ;;
     *) echo "unknown argument $argument" >&2; exit 1 ;;
   esac
 done
@@ -50,24 +60,62 @@ if [ "$channel" != dev ]; then
 fi
 remote_server_targets="${PAZEDO_REMOTE_SERVER_TARGETS:-x86_64-unknown-linux-musl aarch64-apple-darwin}"
 remote_servers="$repo/target/remote_server/bundle"
-if $build; then
-  ZED_UPDATE_EXPLANATION="pazedo is built from source with script/pazedo/bundle." \
-    cargo build --release --package zed
-  rm -rf "$remote_servers"
+
+server_file() {
+  echo "$remote_servers/$(
+    echo "$1" | sed -e 's/^\([^-]*\)-.*-linux-.*/linux-\1/' -e 's/^\([^-]*\)-apple-darwin$/macos-\1/'
+  ).gz"
+}
+
+# What the remote servers are built from: the repository's crates they depend on, and files
+# those embed or that change every build (assets, Cargo files, toolchain, channel).
+server_inputs() {
+  cargo tree --package remote_server --target all --edges normal,build --prefix none \
+    --format '{p}' 2>/dev/null |
+    sed -n "s|.*($repo/\(crates/[^)]*\)).*|\1|p" | sort -u
+  echo assets Cargo.toml Cargo.lock rust-toolchain.toml .cargo crates/zed/RELEASE_CHANNEL \
+    crates/zed/Cargo.toml script/pazedo/remote-server
+}
+
+# Whether the servers built last time match the checkout. Their version file is the commit they
+# were built from, with a timestamp after it if the checkout had uncommitted changes: those
+# servers are never reused, since the changes may be gone.
+servers_are_current() {
+  version=$(cat "$remote_servers/version" 2>/dev/null) || return 1
+  case "$version" in *-*) return 1 ;; esac
   for triple in $remote_server_targets; do
-    script/pazedo/remote-server "$triple" "$remote_servers/$(
-      echo "$triple" | sed -e 's/^\([^-]*\)-.*-linux-.*/linux-\1/' -e 's/^\([^-]*\)-apple-darwin$/macos-\1/'
-    ).gz"
+    [ -f "$(server_file "$triple")" ] || return 1
   done
-  if git diff --quiet HEAD; then
-    git rev-parse --short=12 HEAD > "$remote_servers/version"
+  inputs=$(server_inputs | sed 's|^|:/|')
+  # shellcheck disable=SC2086
+  git diff --quiet "$version" -- $inputs 2>/dev/null || return 1
+  # shellcheck disable=SC2086
+  [ -z "$(git ls-files --others --exclude-standard -- $inputs)" ]
+}
+
+if $build; then
+  if [ "$profile" = release-fast ]; then
+    export CARGO_PROFILE_RELEASE_FAST_INCREMENTAL=true CARGO_PROFILE_RELEASE_FAST_DEBUG=limited
+  fi
+  ZED_UPDATE_EXPLANATION="pazedo is built from source with script/pazedo/bundle." \
+    cargo build --profile "$profile" --package zed
+  if servers_are_current; then
+    echo "reusing the remote servers built from $(cat "$remote_servers/version")"
   else
-    echo "$(git rev-parse --short=12 HEAD)-$(date +%Y%m%d%H%M%S)" > "$remote_servers/version"
+    rm -rf "$remote_servers"
+    for triple in $remote_server_targets; do
+      script/pazedo/remote-server "$triple" "$(server_file "$triple")"
+    done
+    if git diff --quiet HEAD; then
+      git rev-parse --short=12 HEAD > "$remote_servers/version"
+    else
+      echo "$(git rev-parse --short=12 HEAD)-$(date +%Y%m%d%H%M%S)" > "$remote_servers/version"
+    fi
   fi
 fi
 
-binary="$repo/target/release/pazedo"
-app="$repo/target/release/Pazedo.app"
+binary="$repo/target/$profile/pazedo"
+app="$repo/target/$profile/Pazedo.app"
 if [ ! -x "$binary" ]; then
   echo "$binary not found" >&2
   exit 1
