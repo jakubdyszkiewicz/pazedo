@@ -72,6 +72,14 @@ the rest is bundling and signing the 470 MB binary. A full release build after s
 the app's 15 min 40 s, the servers now reused. Not verified: how a fast build runs compared
 with a release one (it has no LTO).
 
+On the Mac mini, `target` is a symlink to the external USB disk (`/Volumes/dev/pazedo-target`),
+and `target/release-fast` inside it is a symlink back to the internal disk
+(`~/dev/pazedo-target/release-fast`), since 2026-12-05. Measured that day, four rebuilds after
+the same one-line `paseo_ui` change each: on the external disk Cargo took 31 to 57 s (42 s on
+average) and the whole bundle 65 to 85 s (74 s); on the internal disk Cargo took 16 to 36 s
+(16.5 s after the first run) and the bundle 20 to 39 s (20 s). Copying it with `ditto` kept the
+timestamps, so Cargo rebuilt nothing after the move.
+
 Both modes reuse the remote servers when nothing they are built from changed: the script lists
 the repository's crates `remote_server` depends on (`cargo tree`, 99 of them on 2026-12-05; not
 the Paseo crates, `project_panel` or `git_ui`) plus `assets` (the server embeds
