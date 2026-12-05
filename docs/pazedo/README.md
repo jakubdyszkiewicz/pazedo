@@ -71,6 +71,14 @@ git rev-parse '<tag>^{commit}' > "$(git rev-parse --git-dir)/MERGE_HEAD"
 From `v1.31` on, each stable branch starts from a `main` commit after the previous one, so
 `git merge` picks the right base again.
 
+Keep `crates/zed/RELEASE_CHANNEL` at `dev` in every merge: Zed's stable branch sets it to
+`stable`, and the merge of v1.30.2 took that change, so 0.1.3 and 0.1.4 were stable-channel
+builds. On the stable channel the app uses Zed stable's single-instance port (opening Pazedo
+while Zed runs hands the launch to Zed and exits), polls zed.dev for updates (which would
+replace Pazedo with Zed), downloads Zed's remote server for SSH projects instead of uploading
+the bundled one, and shows Zed's icon. Fixed 2026-12-05; `script/pazedo/bundle` now refuses
+another channel.
+
 When a merge conflicts in an upstream file, update the touch point entry below if the seam
 moved.
 

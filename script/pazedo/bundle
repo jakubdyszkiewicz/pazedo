@@ -42,6 +42,12 @@ for argument in "$@"; do
 done
 
 cd "$repo"
+# Zed's stable branch sets the channel to "stable", and a merge of it takes that change.
+channel=$(cat crates/zed/RELEASE_CHANNEL)
+if [ "$channel" != dev ]; then
+  echo "crates/zed/RELEASE_CHANNEL is \"$channel\"; Pazedo must build the dev channel" >&2
+  exit 1
+fi
 remote_server_targets="${PAZEDO_REMOTE_SERVER_TARGETS:-x86_64-unknown-linux-musl aarch64-apple-darwin}"
 remote_servers="$repo/target/remote_server/bundle"
 if $build; then
