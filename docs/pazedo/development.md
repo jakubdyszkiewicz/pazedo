@@ -423,8 +423,11 @@ at startup). The bindings are in the `Workspace` and `PaseoSidebar` contexts of 
 macOS keymap. The orders share their sorting with the sidebar's rendering (`status_buckets`,
 `merged_projects`, `sort_project_rows`). Covered by
 `test_next_and_previous_workspace_follow_the_sidebar_order` (2026-12-05): both orders, next,
-previous and wrapping, and the switcher's order, preselection, filtering and opening. Not
-verified in a dev build.
+previous and wrapping, and the switcher's order, preselection, filtering and opening. The
+switcher opens the chosen workspace after it has closed: opening a workspace on another
+machine shows Zed's connection modal, which replaces the switcher, and doing that while the
+switcher handled enter panicked (found by the user 2026-12-05 in a release build, switching to
+a workspace on the dev box; the test only opens local workspaces, so it did not catch it).
 
 cmd-shift-minus (`paseo_sidebar::CollapseAll`, bound as `cmd-_` in `PaseoSidebar` only)
 collapses every project, or every status section when grouping by status; a selected workspace

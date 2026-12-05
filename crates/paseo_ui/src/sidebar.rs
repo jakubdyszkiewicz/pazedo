@@ -1081,15 +1081,26 @@ impl PaseoSidebar {
                 workspace,
                 items,
                 move |item, window, cx| {
-                    sidebar
-                        .update(cx, |sidebar, cx| {
-                            sidebar.selected_entry = Some(SidebarEntry::Workspace(
-                                DaemonItemKey::new(&item.store, &item.workspace_id),
-                            ));
-                            sidebar.scroll_to_selection = true;
-                            sidebar.open_workspace(&item.store, &item.workspace_id, window, cx);
-                        })
-                        .ok();
+                    let item = item.clone();
+                    let sidebar = sidebar.clone();
+                    // Opening a workspace on another machine shows Zed's connection modal,
+                    // which replaces this picker, and the picker is being updated here.
+                    window.defer(cx, move |window, cx| {
+                        sidebar
+                            .update(cx, |sidebar, cx| {
+                                sidebar.selected_entry = Some(SidebarEntry::Workspace(
+                                    DaemonItemKey::new(&item.store, &item.workspace_id),
+                                ));
+                                sidebar.scroll_to_selection = true;
+                                sidebar.open_workspace(
+                                    &item.store,
+                                    &item.workspace_id,
+                                    window,
+                                    cx,
+                                );
+                            })
+                            .ok();
+                    });
                 },
                 window,
                 cx,
