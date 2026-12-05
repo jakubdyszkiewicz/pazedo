@@ -959,13 +959,15 @@ also runs the real daemon and must not be upgraded or restarted for this), unpac
 `Paseo-<version>-arm64.zip` from GitHub somewhere else and point `PASEO_APP` at it when starting
 the daemon; the CLI commands below work against it without `PASEO_APP`. From 2026-11-22 the
 test daemon ran 0.17.3 this way, from `~/dev/research/paseo-app-0.17.3/Paseo.app` (0.16.2 from
-2026-11-21). Since 2026-11-29 it runs 0.18.1 from the installed `/Applications/Paseo.app`
-(started as above, without `PASEO_APP`), as that is the version installed. Its home before each
-upgrade is backed up in `~/.paseo-pazedo-test-0.15.4-backup`, `~/.paseo-pazedo-test-0.16.2-backup`
-and `~/.paseo-pazedo-test-0.17.3-backup`:
+2026-11-21). From 2026-11-29 it ran 0.18.1 from the installed `/Applications/Paseo.app`
+(started as above, without `PASEO_APP`), and since 2026-12-05 it runs 0.19.2 from
+`~/dev/research/paseo-app-0.19.2/Paseo.app` (the installed app is still 0.18.1). Its home before
+each upgrade is backed up in `~/.paseo-pazedo-test-0.15.4-backup`,
+`~/.paseo-pazedo-test-0.16.2-backup`, `~/.paseo-pazedo-test-0.17.3-backup` and
+`~/.paseo-pazedo-test-0.18.1-backup`:
 
 ```sh
-(cd ~/.paseo-pazedo-test && PASEO_APP=~/dev/research/paseo-app-0.17.3/Paseo.app \
+(cd ~/.paseo-pazedo-test && PASEO_APP=~/dev/research/paseo-app-0.19.2/Paseo.app \
   nohup ~/dev/pazedo/script/pazedo/paseo-test daemon run \
   > ~/.paseo-pazedo-test/foreground.log 2>&1 < /dev/null &)
 ```

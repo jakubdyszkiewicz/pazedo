@@ -1,13 +1,47 @@
 # Paseo daemon protocol notes
 
 What `crates/paseo_client` relies on, written against Paseo **0.15.4** (2026-11-14) and
-checked against **0.16.2** (2026-11-21), **0.17.3** (2026-11-22) and **0.18.1** (2026-11-29;
-see "Changes in 0.18", "Changes in 0.17" and "Changes in 0.16" below). Sources: the Zod schemas
+checked against **0.16.2** (2026-11-21), **0.17.3** (2026-11-22), **0.18.1** (2026-11-29) and
+**0.19.2** (2026-12-05; see "Changes in 0.19", "Changes in 0.18", "Changes in 0.17" and
+"Changes in 0.16" below). Sources: the Zod schemas
 in npm `@getpaseo/protocol` (`dist/messages.js`), `@getpaseo/client` (`dist/daemon-client.js`),
 and the getpaseo/paseo repository at `42c7b7f` (a 0.15 checkout). "Verified" means observed
 against the isolated test daemon (see [development.md](./development.md)) with `paseo_debug` or
 the live tests; everything else is read from the sources. Unless a section says otherwise,
 what was verified was verified on 0.15.4.
+
+## Changes in 0.19
+
+Compared from the 0.18.1 and 0.19.2 npm packages of `@getpaseo/protocol`, `@getpaseo/client`
+and `@getpaseo/server`. `protocolVersion` in `hello` is still 1. Everything pazedo sends or
+decodes keeps its shape; nothing in pazedo changed except the package version it names.
+
+- Checked because pazedo decodes them: usage reports gained a `not_fetched` status (a source set
+  to refresh only manually), `refresh` and `retryAt`; pazedo's `UsageReport` already maps unknown
+  statuses to `Unknown`. The terminal binary frame code moved to `binary-frames/terminal-wire.js`
+  with the same opcodes and layout. `hello`'s `clientType` moved to `daemon-clients.js` with the
+  same values; `hello` also takes an optional `clientInfo {name, platform}`, shown in the
+  daemon's new list of connected clients (not sent by pazedo).
+- Gated by client capabilities pazedo does not advertise (checked in the 0.19.2 server's
+  `session.js`): `provider_switch` timeline items (`timelineProviderSwitches`) and timeline
+  rewinds and retirements (`timelineRewindOperations`, `agent.timeline.rewind`).
+- Client timeouts: new ones for `project.list` (120 s) and workspace script tunnels (35 s), which
+  pazedo does not send; the rest are unchanged.
+- New, none used by pazedo yet: per-agent message queues (`agent.queue.sync`/`withdraw`/`promote`,
+  features `agentMessageQueue` and `nonAgentMessageQueue`; a message sent to a running agent
+  defaults to interrupt for non-agent senders); switching an agent's provider mid-conversation
+  (`agent.provider.switch.request`, feature `providerSwitching`); tunnels (`tunnel.providers`,
+  `tunnel.exposures`, workspace script tunnels); connected clients (`daemon.clients.list`,
+  feature `connectedClients`); terminal default colours on creation and a `palette` client
+  message (`terminal-palette-ownership`); uploaded image attachments; `shownModels` for
+  providers; daemon tool groups in the config; `newWorkspace` on `import_agent_request`;
+  `force` on workspace archive requests; `removedDirectory`/`directoryLeftBehind` on archive
+  results; `historyDiverged` on reload; `status.usage_report_changed` events.
+
+Verified 2026-12-05 on a 0.19.2 test daemon (started from the release's
+`~/dev/research/paseo-app-0.19.2/Paseo.app`; its 0.18.1 home backed up in
+`~/.paseo-pazedo-test-0.18.1-backup`): see the Zed v1.31.0 merge in
+[README.md](./README.md) for what ran against it.
 
 ## Changes in 0.18
 
