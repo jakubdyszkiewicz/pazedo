@@ -1749,6 +1749,83 @@ impl Request for RefreshAgent {
     type Response = RefreshAgentResponse;
 }
 
+/// Provider sessions started outside Paseo (as with the Claude or OpenCode CLI) that can be
+/// imported as agents, most recently active first. Sessions already imported are left out.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchRecentProviderSessions {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query: Option<String>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FetchRecentProviderSessionsResponse {
+    #[serde(default)]
+    pub entries: Vec<RecentProviderSession>,
+    #[serde(default)]
+    pub provider_errors: Vec<ProviderSessionError>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RecentProviderSession {
+    pub provider_id: String,
+    pub provider_label: String,
+    pub provider_handle_id: String,
+    pub cwd: String,
+    pub title: Option<String>,
+    pub first_prompt_preview: Option<String>,
+    pub last_prompt_preview: Option<String>,
+    pub last_activity_at: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ProviderSessionError {
+    pub provider: String,
+    pub message: String,
+}
+
+impl Request for FetchRecentProviderSessions {
+    const TYPE: &'static str = "fetch_recent_provider_sessions_request";
+    const RESPONSE_TYPE: &'static str = "fetch_recent_provider_sessions_response";
+    type Response = FetchRecentProviderSessionsResponse;
+}
+
+/// Imports a provider session as a Paseo agent in `workspace_id`.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportAgent {
+    pub provider_id: String,
+    pub provider_handle_id: String,
+    pub cwd: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workspace_id: Option<String>,
+}
+
+/// The daemon answers with a `status` message: `agent_resumed` with the agent, or
+/// `agent_create_failed` with an error.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ImportAgentResponse {
+    pub status: String,
+    pub agent_id: Option<String>,
+    pub error: Option<String>,
+}
+
+impl Request for ImportAgent {
+    const TYPE: &'static str = "import_agent_request";
+    const RESPONSE_TYPE: &'static str = "status";
+    type Response = ImportAgentResponse;
+    // The daemon reads the provider's session and rebuilds its timeline.
+    const TIMEOUT: Option<Duration> = Some(Duration::from_secs(120));
+}
+
 /// Marks an agent's finished turn or error as seen, which turns its workspace from `attention`
 /// to `done`. Paseo's apps send it when the user views the agent.
 #[derive(Debug, Clone, Serialize)]
@@ -2687,6 +2764,34 @@ mod tests {
             workspace.git_runtime.and_then(|git| git.current_branch),
             Some("main".to_string())
         );
+    }
+
+    #[test]
+    fn decodes_importable_sessions_and_imports() {
+        // As the 0.18.1 test daemon answered on 2026-12-05.
+        let response: FetchRecentProviderSessionsResponse = serde_json::from_value(json!({
+            "requestId": "1",
+            "entries": [{"providerId": "claude", "providerLabel": "Claude",
+                         "providerHandleId": "d3273a81", "cwd": "/sandbox",
+                         "title": "Read the README", "firstPromptPreview": "Read the README",
+                         "lastPromptPreview": null, "lastActivityAt": "2026-12-05T09:59:52.169Z"}]
+        }))
+        .unwrap();
+        assert_eq!(response.entries[0].provider_handle_id, "d3273a81");
+        assert!(response.provider_errors.is_empty());
+        let imported: ImportAgentResponse = serde_json::from_value(json!({
+            "status": "agent_resumed", "agentId": "ef93d7be", "requestId": "2", "timelineSize": 3,
+            "agent": {"id": "ef93d7be"}
+        }))
+        .unwrap();
+        assert_eq!(imported.agent_id.as_deref(), Some("ef93d7be"));
+        let failed: ImportAgentResponse = serde_json::from_value(json!({
+            "status": "agent_create_failed", "requestId": "3",
+            "error": "Import requires providerId and providerHandleId"
+        }))
+        .unwrap();
+        assert_eq!(failed.agent_id, None);
+        assert!(failed.error.is_some());
     }
 
     #[test]

@@ -341,6 +341,17 @@ turn with text, reasoning and tool calls for the model's duration (`ten-second-s
   terminalId, error?}` ends a stream: without `error` the process exited (verified with
   `exit`); with `error` the daemon lost track of it and the process may still run.
 
+## Importing provider sessions (verified 2026-12-05, test daemon, Paseo 0.18.1)
+
+- `fetch_recent_provider_sessions_request {cwd?, providers?, since?, limit? (≤200), query?}` →
+  `{entries: [{providerId, providerLabel, providerHandleId, cwd, title, firstPromptPreview,
+  lastPromptPreview, lastActivityAt}], filteredAlreadyImportedCount?, providerErrors?:
+  [{provider, message}]}`. Sessions of archived agents are listed again.
+- `import_agent_request {providerId, providerHandleId, cwd, workspaceId?, labels?}` is answered
+  with a `status` message: `agent_resumed {agentId, timelineSize, agent}` or
+  `agent_create_failed {error}`. The daemon does not check that the session exists: a made-up
+  Claude session id imported an agent with an empty timeline.
+
 ## Workspaces from pull requests (2026-12-05, Paseo 0.18.1)
 
 - `forge.search.request {cwd, query, limit?, kinds?}` → `forge.search.response {items, authState?,

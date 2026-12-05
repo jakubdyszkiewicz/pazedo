@@ -9,6 +9,7 @@ mod agent_session;
 mod background_work;
 mod daemon_auth;
 mod daemon_settings;
+mod import_session;
 mod new_workspace;
 mod panel;
 mod rename_prompt;

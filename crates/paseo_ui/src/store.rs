@@ -9,7 +9,8 @@ use paseo_client::{
     Client, ConnectOptions, Endpoint, Event, Sleep,
     protocol::{
         AddProject, Agent, AgentScope, AgentStatus, AgentStream, AgentTimelineReplacement,
-        AgentUpdate, ArchiveWorkspace, AttentionReason, BackgroundWorkItem, BranchSuggestions, ForgeSearch, ForgeSearchItem,
+        AgentUpdate, ArchiveWorkspace, AttentionReason, BackgroundWorkItem, BranchSuggestions, FetchRecentProviderSessions, ForgeSearch, ForgeSearchItem, ImportAgent,
+        RecentProviderSession,
         ClearAgentAttention, CloneGithubProject, CloneProtocol, CloseItems, CreateTerminal,
         CreateWorkspace, DirectorySuggestions, FetchAgents, FetchWorkspaces, GetProvidersSnapshot,
         GithubRepository, HelloAuth, ListBackgroundWork, ListProjects, ListUsageReports, Page,
@@ -1114,6 +1115,61 @@ impl PaseoStore {
         cx.background_spawn(async move {
             client.request(&RefreshAgent { agent_id }).await?;
             Ok(())
+        })
+    }
+
+    /// Provider sessions in `cwd` that can be imported, most recently active first, with the
+    /// providers that could not list theirs.
+    pub fn importable_sessions(
+        &self,
+        cwd: String,
+        cx: &App,
+    ) -> Task<Result<(Vec<RecentProviderSession>, Vec<String>)>> {
+        let client = match self.connected_client() {
+            Ok(client) => client,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        cx.background_spawn(async move {
+            let response = client
+                .request(&FetchRecentProviderSessions {
+                    cwd: Some(cwd),
+                    limit: Some(100),
+                    query: None,
+                })
+                .await?;
+            let errors = response
+                .provider_errors
+                .into_iter()
+                .map(|error| format!("{}: {}", error.provider, error.message))
+                .collect();
+            Ok((response.entries, errors))
+        })
+    }
+
+    /// Imports a provider session as an agent of `workspace_id`; resolves to its id.
+    pub fn import_session(
+        &self,
+        session: &RecentProviderSession,
+        workspace_id: String,
+        cx: &App,
+    ) -> Task<Result<String>> {
+        let client = match self.connected_client() {
+            Ok(client) => client,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        let request = ImportAgent {
+            provider_id: session.provider_id.clone(),
+            provider_handle_id: session.provider_handle_id.clone(),
+            cwd: session.cwd.clone(),
+            workspace_id: Some(workspace_id),
+        };
+        cx.background_spawn(async move {
+            let response = client.request(&request).await?;
+            match (response.agent_id, response.error) {
+                (Some(agent_id), _) if response.status == "agent_resumed" => Ok(agent_id),
+                (_, Some(error)) => anyhow::bail!("Paseo could not import the session: {error}"),
+                _ => anyhow::bail!("Paseo did not import the session ({})", response.status),
+            }
         })
     }
 

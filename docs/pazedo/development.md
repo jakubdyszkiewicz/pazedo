@@ -475,6 +475,20 @@ Verified 2026-11-16 in a dev build: a click on main.rs only selected it, the nex
 it. Folders since 2026-11-30, covered by `test_folders_toggle_on_double_click`. Synthetic clicks
 need a click state of 1 (`script/pazedo/click.swift` sets it), or apps see a click count of 0.
 
+### Importing agent sessions
+
+The Paseo panel's + menu has Import Agent Session… under New Terminal, and its empty state an
+Import Agent Session button, as Paseo's apps have Import session. It opens a picker of the
+provider sessions started outside Paseo (with the Claude or OpenCode CLI, for example) in the
+open workspace's folder, most recently active first (`fetch_recent_provider_sessions_request`,
+up to 100), each with its title or first prompt, its provider and how long ago it was active.
+Typing filters them. Enter imports the session as an agent of the workspace
+(`import_agent_request`) and opens its tab. Providers that could not list their sessions are named
+in the picker's footer. Verified 2026-12-05 against the test daemon with `paseo_debug raw`: the
+listing returned Claude and OpenCode sessions of `~/dev/pazedo-sandbox`, and importing one
+answered `agent_resumed` with the new agent in the given workspace (archived afterwards). The
+time formatting and the response decoding are unit-tested. Not verified in a dev build.
+
 ### Agent and terminal tabs
 
 A right click on an agent tab in the Paseo panel adds Copy Agent ID and Rename… to Zed's tab

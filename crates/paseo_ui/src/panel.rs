@@ -12,6 +12,7 @@ use ui::{ContextMenu, PopoverMenu, PopoverMenuHandle, Tooltip, prelude::*};
 use util::path_list::PathList;
 use workspace::{
     Pane, Workspace,
+    notifications::DetachAndPromptErr as _,
     dock::{DockPosition, Panel, PanelEvent},
     item::{Item, ItemHandle},
     pane,
@@ -21,6 +22,7 @@ use crate::store::PaseoSettings;
 use crate::{
     PaseoAgentItem, PaseoDaemons, PaseoStore, PaseoTerminalItem,
     agent_session::{NewAgent, PROVIDER_ENV_VAR},
+    import_session::open_import_session_picker,
 };
 
 actions!(
@@ -470,6 +472,71 @@ impl PaseoPanel {
         .detach_and_log_err(cx);
     }
 
+    /// Asks which provider session in the workspace's folder to import, imports it as an agent
+    /// of the workspace and opens its tab.
+    fn import_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(store), Some(paseo_workspace_id)) =
+            (self.store.clone(), self.paseo_workspace_id.clone())
+        else {
+            return;
+        };
+        let Some(cwd) = store
+            .read(cx)
+            .workspace(&paseo_workspace_id)
+            .map(|workspace| workspace.directory().to_string())
+        else {
+            return;
+        };
+        let Some(workspace) = self.workspace.upgrade() else {
+            return;
+        };
+        let weak_workspace = self.workspace.clone();
+        workspace.update(cx, |workspace, cx| {
+            open_import_session_picker(
+                workspace,
+                &store.clone(),
+                cwd,
+                move |session, window, cx| {
+                    let import = store.read(cx).import_session(
+                        session,
+                        paseo_workspace_id.clone(),
+                        cx,
+                    );
+                    let store = store.clone();
+                    let workspace = weak_workspace.clone();
+                    window
+                        .spawn(cx, async move |cx| {
+                            let agent_id = import.await?;
+                            workspace.update_in(cx, |workspace, window, cx| {
+                                let title = store
+                                    .read(cx)
+                                    .agent(&agent_id)
+                                    .map(agent_title)
+                                    .unwrap_or_else(|| "Imported agent".into());
+                                PaseoAgentItem::open(
+                                    workspace,
+                                    store,
+                                    Some(agent_id),
+                                    None,
+                                    title,
+                                    window,
+                                    cx,
+                                );
+                            })
+                        })
+                        .detach_and_prompt_err(
+                            "Could not import the session",
+                            window,
+                            cx,
+                            |error, _, _| Some(format!("{error:#}")),
+                        );
+                },
+                window,
+                cx,
+            );
+        });
+    }
+
     /// The open item of type `T` that matches, in the Paseo panel or (for tabs dragged there)
     /// the center pane.
     pub(crate) fn find_item<T: Item>(
@@ -605,6 +672,15 @@ impl PaseoPanel {
                         .style(ButtonStyle::Outlined)
                         .start_icon(Icon::new(IconName::Terminal).size(IconSize::Small))
                         .on_click(cx.listener(|this, _, window, cx| this.new_terminal(window, cx))),
+                )
+                .child(
+                    Button::new("paseo-panel-empty-import-session", "Import Agent Session")
+                        .full_width()
+                        .style(ButtonStyle::Outlined)
+                        .start_icon(Icon::new(IconName::Download).size(IconSize::Small))
+                        .on_click(
+                            cx.listener(|this, _, window, cx| this.import_session(window, cx)),
+                        ),
                 ),
         };
         v_flex()
@@ -647,10 +723,16 @@ fn new_item_menu(
             Some(ContextMenu::build(window, cx, move |mut menu, _, _| {
                 if with_terminal {
                     let panel = panel.clone();
+                    let import_panel = panel.clone();
                     menu = menu
                         .entry("New Terminal", None, move |window, cx| {
                             panel
                                 .update(cx, |panel, cx| panel.new_terminal(window, cx))
+                                .ok();
+                        })
+                        .entry("Import Agent Session…", None, move |window, cx| {
+                            import_panel
+                                .update(cx, |panel, cx| panel.import_session(window, cx))
                                 .ok();
                         })
                         .separator();
