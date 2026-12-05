@@ -388,6 +388,27 @@ rename in the sidebar edits the selected row instead. Not verified in a dev buil
 that added them had no Screen Recording or Accessibility permission. New and archive have no
 test either.
 
+ctrl-cmd-] and ctrl-cmd-[ (`paseo::NextWorkspace`, `paseo::PreviousWorkspace`, "paseo: next
+workspace" and "paseo: previous workspace" in the command palette) open the workspace after or
+before the open one in the sidebar's order, wrapping around: by project, the projects by name
+and each project's workspaces pinned and then newest first; by status, the sections in order
+and each section's most recently changed first (connected daemons only, as the sidebar shows).
+Workspaces in collapsed sections count too, and the sections stay collapsed. The sidebar
+needn't be open. ctrl-cmd-p (`paseo::SwitchWorkspace`, "paseo: switch workspace") is the file
+finder for workspaces: a picker with the workspaces opened from Pazedo most recently first (then
+the rest in the sidebar's order), each with its project (and machine, with several daemons).
+The open workspace is listed first, marked "open", and the one before it is selected, so enter
+goes back. Typing filters by name and project with the sidebar's type-to-find matching. The
+recent list holds workspace ids, up to 100, in Zed's key-value store
+(`pazedo_recent_workspaces`); a workspace counts as opened when the sidebar, these actions or
+the switcher open it, and the open workspace is recorded when the switcher opens (for one opened
+at startup). The bindings are in the `Workspace` and `PaseoSidebar` contexts of Zed's default
+macOS keymap. The orders share their sorting with the sidebar's rendering (`status_buckets`,
+`merged_projects`, `sort_project_rows`). Covered by
+`test_next_and_previous_workspace_follow_the_sidebar_order` (2026-12-05): both orders, next,
+previous and wrapping, and the switcher's order, preselection, filtering and opening. Not
+verified in a dev build.
+
 cmd-shift-minus (`paseo_sidebar::CollapseAll`, bound as `cmd-_` in `PaseoSidebar` only)
 collapses every project, or every status section when grouping by status; a selected workspace
 hands the selection to its header. Verified 2026-11-16 in a dev build with the real key: all four

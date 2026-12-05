@@ -35,6 +35,7 @@ use crate::{
     new_workspace::{NewWorkspaceChoice, open_new_workspace_picker},
     panel::PaseoPanel,
     store::{ConnectionStatus, PaseoDaemons, PaseoStore, ProjectGroup, WorkspaceEntry},
+    workspace_switcher::{SwitcherItem, open_workspace_switcher},
 };
 
 /// How the sidebar groups workspaces, as Paseo's app offers: by project, or by what needs the
@@ -47,6 +48,8 @@ pub enum Grouping {
 }
 
 const GROUPING_KEY: &str = "pazedo_sidebar_grouping";
+const RECENT_WORKSPACES_KEY: &str = "pazedo_recent_workspaces";
+const MAX_RECENT_WORKSPACES: usize = 100;
 
 gpui::actions!(
     paseo_sidebar,
@@ -80,7 +83,14 @@ pub mod workspace_actions {
             /// title in the sidebar like its pencil button.
             RenameWorkspace,
             /// Archives the open Paseo workspace (in the sidebar, the selected one), after asking.
-            ArchiveWorkspace
+            ArchiveWorkspace,
+            /// Opens the Paseo workspace after the open one, in the sidebar's order (by project
+            /// or by status, collapsed sections included), wrapping around.
+            NextWorkspace,
+            /// Opens the Paseo workspace before the open one, in the sidebar's order.
+            PreviousWorkspace,
+            /// Searches the Paseo workspaces, most recently opened first, and opens the chosen one.
+            SwitchWorkspace
         ]
     );
 }
@@ -110,24 +120,55 @@ pub(crate) fn init(cx: &mut App) {
         );
         workspace.register_action(
             |workspace, _: &workspace_actions::ArchiveWorkspace, window, cx| {
-                let Some(sidebar) = workspace
-                    .multi_workspace()
-                    .and_then(WeakEntity::upgrade)
-                    .and_then(|multi_workspace| multi_workspace.read(cx).sidebar())
-                    .and_then(|sidebar| sidebar.to_any().downcast::<PaseoSidebar>().ok())
-                else {
-                    return;
-                };
-                // The sidebar may be closed; archiving only asks, in a prompt.
-                window.defer(cx, move |window, cx| {
-                    sidebar.update(cx, |sidebar, cx| {
-                        sidebar.archive_target_workspace(false, window, cx)
-                    });
+                with_sidebar(workspace, window, cx, |sidebar, window, cx| {
+                    sidebar.archive_target_workspace(false, window, cx)
+                });
+            },
+        );
+        workspace.register_action(
+            |workspace, _: &workspace_actions::NextWorkspace, window, cx| {
+                with_sidebar(workspace, window, cx, |sidebar, window, cx| {
+                    sidebar.open_adjacent_workspace(true, window, cx)
+                });
+            },
+        );
+        workspace.register_action(
+            |workspace, _: &workspace_actions::PreviousWorkspace, window, cx| {
+                with_sidebar(workspace, window, cx, |sidebar, window, cx| {
+                    sidebar.open_adjacent_workspace(false, window, cx)
+                });
+            },
+        );
+        workspace.register_action(
+            |workspace, _: &workspace_actions::SwitchWorkspace, window, cx| {
+                with_sidebar(workspace, window, cx, |sidebar, window, cx| {
+                    sidebar.open_workspace_switcher(window, cx)
                 });
             },
         );
     })
     .detach();
+}
+
+/// Runs `f` on the window's sidebar, open or not, after the workspace's update.
+fn with_sidebar(
+    workspace: &workspace::Workspace,
+    window: &mut Window,
+    cx: &mut Context<workspace::Workspace>,
+    f: impl FnOnce(&mut PaseoSidebar, &mut Window, &mut Context<PaseoSidebar>) + 'static,
+) {
+    let Some(sidebar) = workspace
+        .multi_workspace()
+        .and_then(WeakEntity::upgrade)
+        .and_then(|multi_workspace| multi_workspace.read(cx).sidebar())
+        .and_then(|sidebar| sidebar.to_any().downcast::<PaseoSidebar>().ok())
+    else {
+        return;
+    };
+    // Opening a workspace or a modal updates the workspace, which is being updated here.
+    window.defer(cx, move |window, cx| {
+        sidebar.update(cx, |sidebar, cx| f(sidebar, window, cx));
+    });
 }
 
 /// Opens and focuses the window's sidebar, then runs `f` on it.
@@ -328,6 +369,9 @@ pub struct PaseoSidebar {
     /// The workspaces of collapsed projects and status sections, as last rendered, with the one
     /// they are under.
     hidden_workspaces: HashMap<DaemonItemKey, SidebarEntry>,
+    /// Ids of the workspaces opened from Pazedo, most recent first, for the workspace switcher.
+    /// Paseo's ids are random, so ids alone tell daemons' workspaces apart.
+    recent_workspaces: Vec<String>,
     /// Scroll to the selected row once rendered: its section was just expanded.
     scroll_to_selection: bool,
     /// The machine menus of projects on several daemons, so the keyboard can open them too.
@@ -388,6 +432,12 @@ impl PaseoSidebar {
             selectable_rows: Vec::new(),
             type_ahead: TypeAhead::default(),
             hidden_workspaces: HashMap::default(),
+            recent_workspaces: KeyValueStore::global(cx)
+                .read_kvp(RECENT_WORKSPACES_KEY)
+                .log_err()
+                .flatten()
+                .and_then(|json| serde_json::from_str(&json).log_err())
+                .unwrap_or_default(),
             scroll_to_selection: false,
             new_workspace_menus: Default::default(),
             rename_editor,
@@ -833,6 +883,154 @@ impl PaseoSidebar {
         );
     }
 
+    /// Every workspace in the sidebar's order, collapsed sections included, with its project's
+    /// name.
+    fn workspace_order(
+        &self,
+        cx: &App,
+    ) -> Vec<(Entity<PaseoStore>, SharedString, WorkspaceEntry)> {
+        let stores = self.stores(cx);
+        match self.grouping {
+            Grouping::Status => status_buckets(&stores, cx)
+                .into_iter()
+                .flat_map(|(_, rows)| rows)
+                .collect(),
+            Grouping::Project => merged_projects(&stores, cx)
+                .into_iter()
+                .flat_map(|project| {
+                    let mut rows: Vec<(Entity<PaseoStore>, WorkspaceEntry)> = project
+                        .placements
+                        .into_iter()
+                        .flat_map(|(store, group)| {
+                            group
+                                .workspaces
+                                .into_iter()
+                                .map(move |entry| (store.clone(), entry))
+                        })
+                        .collect();
+                    sort_project_rows(&mut rows);
+                    let name = project.name;
+                    rows.into_iter()
+                        .map(move |(store, entry)| (store, name.clone(), entry))
+                })
+                .collect(),
+        }
+    }
+
+    fn open_adjacent_workspace(
+        &mut self,
+        forward: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let order = self.workspace_order(cx);
+        let count = order.len();
+        if count == 0 {
+            return;
+        }
+        let position = self.highlighted_workspace(cx).and_then(|(store, id)| {
+            order
+                .iter()
+                .position(|(row_store, _, entry)| *row_store == store && entry.workspace.id == id)
+        });
+        let index = match (position, forward) {
+            (Some(position), true) => (position + 1) % count,
+            (Some(position), false) => (position + count - 1) % count,
+            (None, true) => 0,
+            (None, false) => count - 1,
+        };
+        let Some((store, _, entry)) = order.get(index) else {
+            return;
+        };
+        let (store, workspace_id) = (store.clone(), entry.workspace.id.clone());
+        self.selected_entry = Some(SidebarEntry::Workspace(DaemonItemKey::new(
+            &store,
+            &workspace_id,
+        )));
+        self.scroll_to_selection = true;
+        self.open_workspace(&store, &workspace_id, window, cx);
+    }
+
+    fn record_recent_workspace(&mut self, workspace_id: &str, cx: &mut Context<Self>) {
+        if self.recent_workspaces.first().map(String::as_str) == Some(workspace_id) {
+            return;
+        }
+        self.recent_workspaces.retain(|id| id != workspace_id);
+        self.recent_workspaces.insert(0, workspace_id.to_string());
+        self.recent_workspaces.truncate(MAX_RECENT_WORKSPACES);
+        let Some(json) = serde_json::to_string(&self.recent_workspaces).log_err() else {
+            return;
+        };
+        let kvp = KeyValueStore::global(cx);
+        cx.background_spawn(async move {
+            kvp.write_kvp(RECENT_WORKSPACES_KEY.to_string(), json)
+                .await
+                .log_err();
+        })
+        .detach();
+    }
+
+    fn open_workspace_switcher(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let open_workspace = self.highlighted_workspace(cx);
+        // The open workspace may have been opened another way, as when the window was restored.
+        if let Some((_, workspace_id)) = &open_workspace {
+            self.record_recent_workspace(workspace_id, cx);
+        }
+        let several_daemons = self.stores(cx).len() > 1;
+        let mut items: Vec<SwitcherItem> = self
+            .workspace_order(cx)
+            .into_iter()
+            .map(|(store, project, entry)| {
+                let detail: SharedString = if several_daemons {
+                    format!("{project} · {}", store.read(cx).display_name()).into()
+                } else {
+                    project
+                };
+                let is_open = open_workspace.as_ref().is_some_and(|(open_store, id)| {
+                    *open_store == store && *id == entry.workspace.id
+                });
+                SwitcherItem {
+                    name: entry.workspace.name.into(),
+                    workspace_id: entry.workspace.id,
+                    store,
+                    detail,
+                    is_open,
+                }
+            })
+            .collect();
+        // Most recently opened first, then the rest in the sidebar's order.
+        items.sort_by_key(|item| {
+            self.recent_workspaces
+                .iter()
+                .position(|id| *id == item.workspace_id)
+                .unwrap_or(usize::MAX)
+        });
+        let Some(multi_workspace) = self.multi_workspace.upgrade() else {
+            return;
+        };
+        let workspace = multi_workspace.read(cx).workspace().clone();
+        let sidebar = cx.entity().downgrade();
+        workspace.update(cx, |workspace, cx| {
+            open_workspace_switcher(
+                workspace,
+                items,
+                move |item, window, cx| {
+                    sidebar
+                        .update(cx, |sidebar, cx| {
+                            sidebar.selected_entry = Some(SidebarEntry::Workspace(
+                                DaemonItemKey::new(&item.store, &item.workspace_id),
+                            ));
+                            sidebar.scroll_to_selection = true;
+                            sidebar.open_workspace(&item.store, &item.workspace_id, window, cx);
+                        })
+                        .ok();
+                },
+                window,
+                cx,
+            );
+        });
+    }
+
     fn toggle_grouping(
         &mut self,
         _: &ToggleGrouping,
@@ -953,6 +1151,14 @@ impl PaseoSidebar {
     }
 
     #[cfg(test)]
+    pub(crate) fn workspace_order_ids(&self, cx: &App) -> Vec<String> {
+        self.workspace_order(cx)
+            .into_iter()
+            .map(|(_, _, entry)| entry.workspace.id)
+            .collect()
+    }
+
+    #[cfg(test)]
     pub(crate) fn highlighted_workspace_id(&self, cx: &App) -> Option<String> {
         self.highlighted_workspace(cx).map(|(_, id)| id)
     }
@@ -989,6 +1195,7 @@ impl PaseoSidebar {
             Err(error) => return Some(Task::ready(Err(error))),
         };
         self.selected_workspace = Some(DaemonItemKey::new(store, workspace_id));
+        self.record_recent_workspace(workspace_id, cx);
         store.update(cx, |store, cx| store.select_workspace(workspace_id, cx));
         cx.notify();
         let multi_workspace = self.multi_workspace.upgrade()?;
@@ -1807,39 +2014,8 @@ impl PaseoSidebar {
         rows_out: &mut SidebarRows,
         cx: &mut Context<Self>,
     ) {
-        let mut rows: Vec<(Entity<PaseoStore>, SharedString, WorkspaceEntry)> = Vec::new();
-        for store in stores {
-            let store_ref = store.read(cx);
-            if !matches!(store_ref.status(), ConnectionStatus::Connected(_)) {
-                continue;
-            }
-            for group in store_ref.project_groups() {
-                for entry in group.workspaces {
-                    rows.push((store.clone(), group.name.clone(), entry));
-                }
-            }
-        }
-        let mut by_bucket: collections::HashMap<WorkspaceStatus, Vec<_>> =
-            collections::HashMap::default();
-        for row in rows {
-            by_bucket
-                .entry(status_bucket(row.2.workspace.status))
-                .or_default()
-                .push(row);
-        }
         let mut is_first = true;
-        for bucket in STATUS_BUCKETS {
-            let Some(mut bucket_rows) = by_bucket.remove(&bucket) else {
-                continue;
-            };
-            // Most recently changed first, as in Paseo's app.
-            bucket_rows.sort_by(|(_, project_a, a), (_, project_b, b)| {
-                b.workspace
-                    .status_entered_at
-                    .cmp(&a.workspace.status_entered_at)
-                    .then_with(|| project_a.cmp(project_b))
-                    .then_with(|| a.workspace.name.cmp(&b.workspace.name))
-            });
+        for (bucket, bucket_rows) in status_buckets(stores, cx) {
             let is_collapsed = self.collapsed_buckets.contains(&bucket);
             let label = bucket_label(bucket);
             let section = SidebarEntry::StatusSection(bucket);
@@ -1972,14 +2148,7 @@ impl PaseoSidebar {
                     .map(|entry| (store.clone(), entry)),
             );
         }
-        // The order each daemon uses, across daemons: pinned, then newest first.
-        rows.sort_by(|(_, a), (_, b)| {
-            let (a, b) = (&a.workspace, &b.workspace);
-            Reverse(&a.pinned_at)
-                .cmp(&Reverse(&b.pinned_at))
-                .then_with(|| Reverse(&a.created_at).cmp(&Reverse(&b.created_at)))
-                .then_with(|| a.id.cmp(&b.id))
-        });
+        sort_project_rows(&mut rows);
         let attention_count = rows
             .iter()
             .filter(|(_, entry)| needs_attention(entry.workspace.status))
@@ -2513,6 +2682,77 @@ fn active_workspace_id(
         .map(|workspace| workspace.id.clone())
 }
 
+/// The workspaces of the connected daemons by status section, in the sidebar's order.
+fn status_buckets(
+    stores: &[Entity<PaseoStore>],
+    cx: &App,
+) -> Vec<(
+    WorkspaceStatus,
+    Vec<(Entity<PaseoStore>, SharedString, WorkspaceEntry)>,
+)> {
+    let mut by_bucket: collections::HashMap<WorkspaceStatus, Vec<_>> =
+        collections::HashMap::default();
+    for store in stores {
+        let store_ref = store.read(cx);
+        if !matches!(store_ref.status(), ConnectionStatus::Connected(_)) {
+            continue;
+        }
+        for group in store_ref.project_groups() {
+            for entry in group.workspaces {
+                by_bucket
+                    .entry(status_bucket(entry.workspace.status))
+                    .or_default()
+                    .push((store.clone(), group.name.clone(), entry));
+            }
+        }
+    }
+    STATUS_BUCKETS
+        .into_iter()
+        .filter_map(|bucket| {
+            let mut rows = by_bucket.remove(&bucket)?;
+            // Most recently changed first, as in Paseo's app.
+            rows.sort_by(|(_, project_a, a), (_, project_b, b)| {
+                b.workspace
+                    .status_entered_at
+                    .cmp(&a.workspace.status_entered_at)
+                    .then_with(|| project_a.cmp(project_b))
+                    .then_with(|| a.workspace.name.cmp(&b.workspace.name))
+            });
+            Some((bucket, rows))
+        })
+        .collect()
+}
+
+/// The projects of every daemon, merged and in the sidebar's order.
+fn merged_projects(
+    stores: &[Entity<PaseoStore>],
+    cx: &App,
+) -> Vec<MergedProject<Entity<PaseoStore>>> {
+    let placements = stores
+        .iter()
+        .flat_map(|store| {
+            store
+                .read(cx)
+                .project_groups()
+                .into_iter()
+                .map(move |group| (store.clone(), group))
+        })
+        .collect();
+    merge_projects(placements)
+}
+
+/// The order each daemon uses for a project's workspaces, across daemons: pinned, then newest
+/// first.
+fn sort_project_rows(rows: &mut [(Entity<PaseoStore>, WorkspaceEntry)]) {
+    rows.sort_by(|(_, a), (_, b)| {
+        let (a, b) = (&a.workspace, &b.workspace);
+        Reverse(&a.pinned_at)
+            .cmp(&Reverse(&b.pinned_at))
+            .then_with(|| Reverse(&a.created_at).cmp(&Reverse(&b.created_at)))
+            .then_with(|| a.id.cmp(&b.id))
+    });
+}
+
 const STATUS_BUCKETS: [WorkspaceStatus; 5] = [
     WorkspaceStatus::NeedsInput,
     WorkspaceStatus::Failed,
@@ -2790,17 +3030,7 @@ impl Render for PaseoSidebar {
                     cx,
                 ),
                 Grouping::Project => {
-                    let placements = stores
-                        .iter()
-                        .flat_map(|store| {
-                            store
-                                .read(cx)
-                                .project_groups()
-                                .into_iter()
-                                .map(move |group| (store.clone(), group))
-                        })
-                        .collect();
-                    let projects = merge_projects(placements);
+                    let projects = merged_projects(&stores, cx);
                     // As in Paseo's app, rows name their machine once the projects span several.
                     let show_hosts = projects
                         .iter()
@@ -2869,6 +3099,21 @@ impl Render for PaseoSidebar {
             .on_action(cx.listener(
                 |this, _: &workspace_actions::ArchiveWorkspace, window, cx| {
                     this.archive_target_workspace(true, window, cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &workspace_actions::NextWorkspace, window, cx| {
+                    this.open_adjacent_workspace(true, window, cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &workspace_actions::PreviousWorkspace, window, cx| {
+                    this.open_adjacent_workspace(false, window, cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &workspace_actions::SwitchWorkspace, window, cx| {
+                    this.open_workspace_switcher(window, cx)
                 },
             ))
             .on_key_down(cx.listener(Self::type_ahead_key))

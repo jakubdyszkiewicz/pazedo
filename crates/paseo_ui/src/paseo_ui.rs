@@ -16,6 +16,7 @@ mod sidebar;
 mod store;
 mod terminal_item;
 mod usage;
+mod workspace_switcher;
 
 #[cfg(test)]
 mod paseo_ui_tests;

@@ -676,6 +676,163 @@ async fn test_revealing_the_open_workspace_expands_its_project(cx: &mut TestAppC
 }
 
 #[gpui::test]
+async fn test_next_and_previous_workspace_follow_the_sidebar_order(cx: &mut TestAppContext) {
+    init_test(cx);
+    cx.update(crate::sidebar::init);
+    // The switcher's search field.
+    cx.update(editor::init);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/a"), json!({ "main.rs": "" })).await;
+    fs.insert_tree(path!("/b"), json!({ "lib.rs": "" })).await;
+    let a_project = Project::test(fs.clone(), [path!("/a").as_ref()], cx).await;
+    let b_project = Project::test(fs, [path!("/b").as_ref()], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(a_project, window, cx));
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        let a_workspace = multi_workspace.workspace().clone();
+        multi_workspace.test_add_workspace(b_project, window, cx);
+        multi_workspace.activate(a_workspace, None, window, cx);
+    });
+    let store = cx.update(|_, cx| {
+        let store = cx.new(|cx| PaseoStore::new(DaemonConfig::default(), cx));
+        PaseoDaemons::set_global_for_test(vec![store.clone()], cx);
+        store
+    });
+    let sidebar =
+        cx.update(|window, cx| cx.new(|cx| PaseoSidebar::new(multi_workspace.clone(), window, cx)));
+    let status_workspace = |id: &str, project: &str, dir: &str, created: &str, status, entered| {
+        let mut value = with_status(workspace(id, project, dir, created), status);
+        value.status_entered_at = Some(entered);
+        value.name = format!("{} task", id.trim_start_matches("wks_"));
+        value
+    };
+    store.update(cx, |store, cx| {
+        // Grouping by status lists only connected daemons.
+        let server_info = serde_json::from_value(json!({ "serverId": "srv_test" })).unwrap();
+        store.handle_event(Event::Connected(std::sync::Arc::new(server_info)), cx);
+        store.begin_sync();
+        store.finish_sync(Ok(snapshot(
+            vec![
+                project("prj_beta", "beta", path!("/b")),
+                project("prj_alpha", "alpha", path!("/a")),
+            ],
+            vec![
+                status_workspace(
+                    "wks_a1",
+                    "prj_alpha",
+                    path!("/a"),
+                    "2026-11-14T09:00:00Z",
+                    WorkspaceStatus::Done,
+                    "2026-11-14T12:00:00Z".into(),
+                ),
+                status_workspace(
+                    "wks_a2",
+                    "prj_alpha",
+                    path!("/a"),
+                    "2026-11-14T10:00:00Z",
+                    WorkspaceStatus::Running,
+                    "2026-11-14T12:00:00Z".into(),
+                ),
+                status_workspace(
+                    "wks_b1",
+                    "prj_beta",
+                    path!("/b"),
+                    "2026-11-14T11:00:00Z",
+                    WorkspaceStatus::Done,
+                    "2026-11-14T13:00:00Z".into(),
+                ),
+            ],
+            Vec::new(),
+        )));
+    });
+    multi_workspace.update(cx, |multi_workspace, cx| {
+        multi_workspace.register_sidebar(sidebar.clone(), cx);
+    });
+    cx.run_until_parked();
+
+    let order = |cx: &mut VisualTestContext| {
+        sidebar.read_with(cx, |sidebar, cx| sidebar.workspace_order_ids(cx))
+    };
+    assert_eq!(
+        order(cx),
+        ["wks_a2", "wks_a1", "wks_b1"],
+        "by project: projects by name, each newest first"
+    );
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.set_grouping(crate::Grouping::Status, cx)
+    });
+    assert_eq!(
+        order(cx),
+        ["wks_a2", "wks_b1", "wks_a1"],
+        "by status: sections in order, each most recently changed first"
+    );
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.set_grouping(crate::Grouping::Project, cx)
+    });
+
+    let press = |action: &dyn gpui::Action, cx: &mut VisualTestContext| {
+        let action = action.boxed_clone();
+        cx.update(|window, cx| window.dispatch_action(action, cx));
+        cx.run_until_parked();
+    };
+    let highlighted = |cx: &mut VisualTestContext| {
+        sidebar.read_with(cx, |sidebar, cx| sidebar.highlighted_workspace_id(cx))
+    };
+    multi_workspace.update_in(cx, |multi_workspace, window, cx| {
+        let pane = multi_workspace.workspace().read(cx).active_pane().clone();
+        window.focus(&pane.focus_handle(cx), cx);
+    });
+    cx.run_until_parked();
+    // Two workspaces share /a; the window opened it without choosing, so the first is shown.
+    assert_eq!(highlighted(cx).as_deref(), Some("wks_a2"));
+    press(&crate::sidebar::workspace_actions::NextWorkspace, cx);
+    assert_eq!(highlighted(cx).as_deref(), Some("wks_a1"));
+    press(&crate::sidebar::workspace_actions::PreviousWorkspace, cx);
+    assert_eq!(highlighted(cx).as_deref(), Some("wks_a2"));
+    press(&crate::sidebar::workspace_actions::PreviousWorkspace, cx);
+    assert_eq!(
+        highlighted(cx).as_deref(),
+        Some("wks_b1"),
+        "previous from the first wraps around to the last"
+    );
+    multi_workspace.read_with(cx, |multi_workspace, cx| {
+        assert!(root_is(multi_workspace.workspace(), path!("/b"), cx));
+    });
+
+    // Opened: a2, then b1 (a1 before them). The switcher lists the open one first and selects
+    // the one before it.
+    press(&crate::sidebar::workspace_actions::SwitchWorkspace, cx);
+    let switcher = |cx: &mut VisualTestContext| {
+        multi_workspace.update(cx, |multi_workspace, cx| {
+            multi_workspace
+                .workspace()
+                .read(cx)
+                .active_modal::<picker::Picker<crate::workspace_switcher::WorkspaceSwitcherDelegate>>(cx)
+                .expect("the switcher is open")
+        })
+    };
+    let picker = switcher(cx);
+    assert_eq!(
+        picker.read_with(cx, |picker, _| crate::workspace_switcher::switcher_matches(picker)),
+        (
+            vec!["wks_b1".to_string(), "wks_a2".into(), "wks_a1".into()],
+            1
+        )
+    );
+    picker.update_in(cx, |picker, window, cx| {
+        picker.set_query("a1 task", window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        picker.read_with(cx, |picker, _| crate::workspace_switcher::switcher_matches(picker)).0,
+        ["wks_a1"],
+        "typing filters by name and project"
+    );
+    press(&menu::Confirm, cx);
+    assert_eq!(highlighted(cx).as_deref(), Some("wks_a1"));
+}
+
+#[gpui::test]
 async fn test_typing_in_the_sidebar_selects_a_matching_workspace(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());
