@@ -1987,7 +1987,34 @@ pub enum WorkspaceSource {
         ref_name: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         branch_name: Option<String>,
+        /// A pull request to check out, with [`WorktreeAction::Checkout`] (GitHub only).
+        #[serde(skip_serializing_if = "Option::is_none")]
+        checkout_source: Option<ChangeRequestCheckoutSource>,
     },
+}
+
+/// A forge's change request (a GitHub pull request) to check out in a new worktree.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangeRequestCheckoutSource {
+    /// Always `change_request`.
+    pub kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub forge: Option<String>,
+    pub number: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub project_path: Option<String>,
+}
+
+impl ChangeRequestCheckoutSource {
+    pub fn new(number: u64, forge: Option<String>, project_path: Option<String>) -> Self {
+        Self {
+            kind: "change_request",
+            forge,
+            number,
+            project_path,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -2034,6 +2061,62 @@ impl Request for BranchSuggestions {
     const TYPE: &'static str = "branch_suggestions_request";
     const RESPONSE_TYPE: &'static str = "branch_suggestions_response";
     type Response = BranchSuggestionsResponse;
+}
+
+/// Issues and change requests (pull requests) of the repository at `cwd` on its forge, as the
+/// daemon's `gh` sees them. An empty query lists recent open ones.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeSearch {
+    pub cwd: String,
+    pub query: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub limit: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kinds: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeSearchResponse {
+    /// Items the client does not understand are skipped.
+    #[serde(default)]
+    pub items: Vec<Value>,
+    /// `unauthenticated` when the daemon's machine is not signed in to the forge.
+    pub auth_state: Option<Value>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForgeSearchItem {
+    /// `issue` or `change_request`.
+    pub kind: String,
+    pub forge: Option<String>,
+    pub number: u64,
+    pub title: String,
+    #[serde(default)]
+    pub url: String,
+    #[serde(default)]
+    pub state: String,
+    pub project_path: Option<String>,
+    pub base_ref_name: Option<String>,
+    pub head_ref_name: Option<String>,
+}
+
+impl ForgeSearchResponse {
+    pub fn decoded_items(&self) -> Vec<ForgeSearchItem> {
+        self.items
+            .iter()
+            .filter_map(|item| serde_json::from_value(item.clone()).ok())
+            .collect()
+    }
+}
+
+impl Request for ForgeSearch {
+    const TYPE: &'static str = "forge.search.request";
+    const RESPONSE_TYPE: &'static str = "forge.search.response";
+    type Response = ForgeSearchResponse;
 }
 
 /// Paths on the daemon's machine for a typed query: the entries under an absolute prefix such
@@ -2607,6 +2690,29 @@ mod tests {
     }
 
     #[test]
+    fn decodes_forge_search_items() {
+        // The item shape of Paseo 0.18.1's `forge.search.response`; unknown items are skipped.
+        let response: ForgeSearchResponse = serde_json::from_value(json!({
+            "items": [
+                {"kind": "change_request", "forge": "github", "number": 52,
+                 "title": "Restructure the docs", "url": "https://github.com/o/r/pull/52",
+                 "state": "OPEN", "body": null, "labels": [], "projectPath": "o/r",
+                 "baseRefName": "main", "headRefName": "docs", "updatedAt": "2026-12-01T10:00:00Z"},
+                {"kind": "change_request"}
+            ],
+            "authState": "authenticated",
+            "error": null,
+            "requestId": "1"
+        }))
+        .unwrap();
+        let items = response.decoded_items();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].number, 52);
+        assert_eq!(items[0].head_ref_name.as_deref(), Some("docs"));
+        assert_eq!(items[0].project_path.as_deref(), Some("o/r"));
+    }
+
+    #[test]
     fn encodes_workspace_creation_like_paseo_app() {
         // The shapes `workspace.create.request` accepted on a 0.15.4 daemon.
         let worktree = CreateWorkspace {
@@ -2616,6 +2722,7 @@ mod tests {
                 action: WorktreeAction::BranchOff,
                 ref_name: Some("main".into()),
                 branch_name: None,
+                checkout_source: None,
             },
             title: None,
         };
@@ -2623,6 +2730,28 @@ mod tests {
             serde_json::to_value(&worktree).unwrap(),
             json!({"source": {"kind": "worktree", "cwd": "/repo", "projectId": "prj_1",
                               "action": "branch-off", "refName": "main"}})
+        );
+        // From Paseo 0.18.1's `workspace.create.request` schema: a pull request is checked out.
+        let pull_request = CreateWorkspace {
+            source: WorkspaceSource::Worktree {
+                cwd: "/repo".into(),
+                project_id: None,
+                action: WorktreeAction::Checkout,
+                ref_name: None,
+                branch_name: None,
+                checkout_source: Some(ChangeRequestCheckoutSource::new(
+                    52,
+                    Some("github".into()),
+                    Some("owner/repo".into()),
+                )),
+            },
+            title: None,
+        };
+        assert_eq!(
+            serde_json::to_value(&pull_request).unwrap(),
+            json!({"source": {"kind": "worktree", "cwd": "/repo", "action": "checkout",
+                              "checkoutSource": {"kind": "change_request", "forge": "github",
+                                                 "number": 52, "projectPath": "owner/repo"}}})
         );
         let local = CreateWorkspace {
             source: WorkspaceSource::Directory {

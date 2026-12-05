@@ -341,6 +341,21 @@ turn with text, reasoning and tool calls for the model's duration (`ten-second-s
   terminalId, error?}` ends a stream: without `error` the process exited (verified with
   `exit`); with `error` the daemon lost track of it and the process may still run.
 
+## Workspaces from pull requests (2026-12-05, Paseo 0.18.1)
+
+- `forge.search.request {cwd, query, limit?, kinds?}` → `forge.search.response {items, authState?,
+  error}`. Items are `{kind: issue|change_request, forge?, number, title, url, state, body,
+  labels, projectPath?, baseRefName?, headRefName?, updatedAt?}`; Pazedo asks for `kinds:
+  ["change_request"]` with an empty query. Both daemons on this Mac answered `items: []` with
+  `authState: "unauthenticated"`: the daemon searches with the machine's `gh`, which is not
+  signed in here. The item shape is from the Zod schema only, not seen live.
+- A worktree workspace checks out a pull request with `source: {kind: worktree, cwd, action:
+  checkout, checkoutSource: {kind: change_request, forge?, number, projectPath?}}` (no
+  `refName`). The daemon only checks out GitHub change requests (`forge` other than `github`
+  fails). Sent to the test daemon for a repository without GitHub, it was accepted and failed
+  in the checkout ("GitHub CLI authentication failed", creation phase `failed`), leaving no
+  workspace.
+
 ## Projects, workspaces and closed agents (verified 2026-11-14, test daemon)
 
 - `project.add.request {cwd}` adds a folder as a project (git or not) without a workspace:

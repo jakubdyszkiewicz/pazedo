@@ -342,7 +342,13 @@ collapses a section or moves from a workspace to its section, right expands one 
 it, escape hands focus back, and cmd-n starts a new workspace in the project of the selected row (a
 workspace or a project; the open workspace's project otherwise), like the project's + button,
 including its machine menu for a project on several daemons (`paseo_sidebar::NewWorkspace`,
-bound in Zed's default macOS keymap). A workspace created from the sidebar opens and then starts
+bound in Zed's default macOS keymap). The new-workspace picker offers the project's local
+checkout, a worktree of each open pull request ("Worktree of PR #52" with its title, from the
+daemon's `forge.search`, up to 50), and a new worktree off each branch, in that order; typing
+filters pull requests by number, title or branch. When the daemon cannot list them (its machine
+is not signed in to GitHub with `gh`, or the repository is not on GitHub), the picker's footer
+says why. Covered by `test_new_workspace_offers_pull_requests` (2026-12-05); not verified with a
+real pull request, because neither daemon on this Mac is signed in to GitHub. A workspace created from the sidebar opens and then starts
 renaming, with the daemon's name (its worktree's) selected, so typing names it and escape keeps
 it. Verified 2026-11-15 in a dev build: cmd-n on a workspace row opened its project's picker,
 a local checkout was created and renamed by typing. Typing letters in the focused sidebar searches the workspaces'

@@ -9,7 +9,7 @@ use paseo_client::{
     Client, ConnectOptions, Endpoint, Event, Sleep,
     protocol::{
         AddProject, Agent, AgentScope, AgentStatus, AgentStream, AgentTimelineReplacement,
-        AgentUpdate, ArchiveWorkspace, AttentionReason, BackgroundWorkItem, BranchSuggestions,
+        AgentUpdate, ArchiveWorkspace, AttentionReason, BackgroundWorkItem, BranchSuggestions, ForgeSearch, ForgeSearchItem,
         ClearAgentAttention, CloneGithubProject, CloneProtocol, CloseItems, CreateTerminal,
         CreateWorkspace, DirectorySuggestions, FetchAgents, FetchWorkspaces, GetProvidersSnapshot,
         GithubRepository, HelloAuth, ListBackgroundWork, ListProjects, ListUsageReports, Page,
@@ -1044,6 +1044,41 @@ impl PaseoStore {
                 anyhow::bail!("could not list branches: {error}");
             }
             Ok(response.branches)
+        })
+    }
+
+    /// The repository's open pull requests at `cwd`, as the daemon's `gh` lists them. Fails
+    /// with a message to show when the daemon's machine is not signed in to GitHub.
+    pub fn pull_requests(&self, cwd: String, cx: &App) -> Task<Result<Vec<ForgeSearchItem>>> {
+        let client = match self.connected_client() {
+            Ok(client) => client,
+            Err(error) => return Task::ready(Err(error)),
+        };
+        cx.background_spawn(async move {
+            let response = client
+                .request(&ForgeSearch {
+                    cwd,
+                    query: String::new(),
+                    limit: Some(50),
+                    kinds: Some(vec!["change_request".to_string()]),
+                })
+                .await?;
+            if let Some(error) = response.error {
+                anyhow::bail!("could not list pull requests: {error}");
+            }
+            if response
+                .auth_state
+                .as_ref()
+                .and_then(|state| state.as_str())
+                == Some("unauthenticated")
+            {
+                anyhow::bail!("GitHub is not signed in on the daemon's machine (gh auth login)");
+            }
+            Ok(response
+                .decoded_items()
+                .into_iter()
+                .filter(|item| item.kind == "change_request" || item.kind == "pr")
+                .collect())
         })
     }
 

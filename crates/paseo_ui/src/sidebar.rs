@@ -9,7 +9,7 @@ use gpui::{
 };
 use paseo_client::protocol::{
     CheckStatus, ChecksStatus, Mergeable, PullRequest, ReviewDecision, Workspace, WorkspaceKind,
-    WorkspaceSource, WorkspaceStatus, WorktreeAction,
+    ChangeRequestCheckoutSource, WorkspaceSource, WorkspaceStatus, WorktreeAction,
 };
 use platform_title_bar::{SidebarWindowControls, TitleBarSettings, apply_title_bar_insets};
 use settings::Settings as _;
@@ -1521,7 +1521,22 @@ impl PaseoSidebar {
                             action: WorktreeAction::BranchOff,
                             ref_name: Some(base_branch),
                             branch_name: None,
+                            checkout_source: None,
                         },
+                        NewWorkspaceChoice::PullRequest(pull_request) => {
+                            WorkspaceSource::Worktree {
+                                cwd: root_path.clone(),
+                                project_id: Some(project_id.clone()),
+                                action: WorktreeAction::Checkout,
+                                ref_name: None,
+                                branch_name: None,
+                                checkout_source: Some(ChangeRequestCheckoutSource::new(
+                                    pull_request.number,
+                                    pull_request.forge,
+                                    pull_request.project_path,
+                                )),
+                            }
+                        }
                     };
                     sidebar
                         .update(cx, |sidebar, cx| {

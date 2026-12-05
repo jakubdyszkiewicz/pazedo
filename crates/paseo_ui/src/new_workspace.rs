@@ -1,4 +1,5 @@
-use gpui::{App, Context, DismissEvent, Entity, SharedString, Task, Window};
+use gpui::{AnyElement, App, Context, DismissEvent, Entity, SharedString, Task, Window};
+use paseo_client::protocol::ForgeSearchItem;
 use picker::{Picker, PickerDelegate};
 use std::{rc::Rc, sync::Arc};
 use ui::{ListItem, ListItemSpacing, prelude::*};
@@ -13,16 +14,21 @@ pub(crate) enum NewWorkspaceChoice {
     Local,
     /// A new git worktree on a new branch off `base_branch`; the daemon names the branch.
     Worktree { base_branch: String },
+    /// A new git worktree with the pull request checked out.
+    PullRequest(ForgeSearchItem),
 }
 
 type OnConfirm = Rc<dyn Fn(NewWorkspaceChoice, &mut Window, &mut App)>;
 
-/// Picks where a new workspace of a project lives: its checkout, or a new worktree off one of
-/// its branches (most recently committed first, searchable).
+/// Picks where a new workspace of a project lives: its checkout, a new worktree of one of its
+/// open pull requests, or a new worktree off one of its branches (most recently committed
+/// first), searchable.
 pub(crate) struct NewWorkspaceDelegate {
     project_name: SharedString,
     /// `None` until the daemon has listed them.
     branches: Option<Vec<String>>,
+    /// `None` until the daemon has listed them; an error says why there are none.
+    pull_requests: Option<Result<Vec<ForgeSearchItem>, SharedString>>,
     matches: Vec<NewWorkspaceChoice>,
     selected_index: usize,
     on_confirm: OnConfirm,
@@ -38,11 +44,13 @@ pub(crate) fn open_new_workspace_picker(
     window: &mut Window,
     cx: &mut Context<Workspace>,
 ) {
-    let branches = store.read(cx).branch_suggestions(project_root, cx);
+    let branches = store.read(cx).branch_suggestions(project_root.clone(), cx);
+    let pull_requests = store.read(cx).pull_requests(project_root, cx);
     workspace.toggle_modal(window, cx, move |window, cx| {
         let delegate = NewWorkspaceDelegate {
             project_name,
             branches: None,
+            pull_requests: None,
             matches: vec![NewWorkspaceChoice::Local],
             selected_index: 0,
             on_confirm: Rc::new(on_confirm),
@@ -66,8 +74,64 @@ pub(crate) fn open_new_workspace_picker(
                 .ok();
         })
         .detach();
+        cx.spawn_in(window, async move |picker, cx| {
+            let pull_requests = pull_requests
+                .await
+                .map_err(|error| SharedString::from(format!("{error:#}")));
+            picker
+                .update_in(
+                    cx,
+                    |picker: &mut Picker<NewWorkspaceDelegate>, window, cx| {
+                        picker.delegate.pull_requests = Some(pull_requests);
+                        picker.refresh(window, cx);
+                    },
+                )
+                .ok();
+        })
+        .detach();
         Picker::uniform_list(delegate, window, cx)
     });
+}
+
+impl NewWorkspaceDelegate {
+    fn set_matches(&mut self, query: &str) {
+        let query = query.trim().to_lowercase();
+        let query = query.trim_start_matches('#');
+        let mut matches = Vec::new();
+        if query.is_empty() || "local checkout".contains(query) {
+            matches.push(NewWorkspaceChoice::Local);
+        }
+        let pull_requests = match &self.pull_requests {
+            Some(Ok(pull_requests)) => pull_requests.as_slice(),
+            _ => &[],
+        };
+        matches.extend(
+            pull_requests
+                .iter()
+                .filter(|pull_request| {
+                    let text = format!(
+                        "{} {} {}",
+                        pull_request.number,
+                        pull_request.title,
+                        pull_request.head_ref_name.as_deref().unwrap_or_default()
+                    );
+                    query.is_empty() || text.to_lowercase().contains(query)
+                })
+                .cloned()
+                .map(NewWorkspaceChoice::PullRequest),
+        );
+        matches.extend(
+            self.branches
+                .iter()
+                .flatten()
+                .filter(|branch| branch.to_lowercase().contains(query))
+                .map(|branch| NewWorkspaceChoice::Worktree {
+                    base_branch: branch.clone(),
+                }),
+        );
+        self.matches = matches;
+        self.selected_index = 0;
+    }
 }
 
 impl PickerDelegate for NewWorkspaceDelegate {
@@ -95,15 +159,18 @@ impl PickerDelegate for NewWorkspaceDelegate {
     }
 
     fn separators_after_indices(&self) -> Vec<usize> {
-        match self.matches.first() {
-            Some(NewWorkspaceChoice::Local) if self.matches.len() > 1 => vec![0],
-            _ => Vec::new(),
-        }
+        let kind = |choice: &NewWorkspaceChoice| std::mem::discriminant(choice);
+        self.matches
+            .windows(2)
+            .enumerate()
+            .filter(|(_, pair)| kind(&pair[0]) != kind(&pair[1]))
+            .map(|(index, _)| index)
+            .collect()
     }
 
     fn placeholder_text(&self, _window: &mut Window, _cx: &mut App) -> Arc<str> {
         format!(
-            "New workspace in {}: local or a worktree off a branch…",
+            "New workspace in {}: local, a pull request or a branch…",
             self.project_name
         )
         .into()
@@ -112,7 +179,7 @@ impl PickerDelegate for NewWorkspaceDelegate {
     fn no_matches_text(&self, _window: &mut Window, _cx: &mut App) -> Option<SharedString> {
         Some(match self.branches {
             None => "Loading branches…".into(),
-            Some(_) => "No branch matches".into(),
+            Some(_) => "No pull request or branch matches".into(),
         })
     }
 
@@ -122,22 +189,7 @@ impl PickerDelegate for NewWorkspaceDelegate {
         _window: &mut Window,
         _cx: &mut Context<Picker<Self>>,
     ) -> Task<()> {
-        let query = query.trim().to_lowercase();
-        let mut matches = Vec::new();
-        if query.is_empty() || "local checkout".contains(&query) {
-            matches.push(NewWorkspaceChoice::Local);
-        }
-        matches.extend(
-            self.branches
-                .iter()
-                .flatten()
-                .filter(|branch| branch.to_lowercase().contains(&query))
-                .map(|branch| NewWorkspaceChoice::Worktree {
-                    base_branch: branch.clone(),
-                }),
-        );
-        self.matches = matches;
-        self.selected_index = 0;
+        self.set_matches(&query);
         Task::ready(())
     }
 
@@ -150,6 +202,30 @@ impl PickerDelegate for NewWorkspaceDelegate {
 
     fn dismissed(&mut self, _window: &mut Window, cx: &mut Context<Picker<Self>>) {
         cx.emit(DismissEvent);
+    }
+
+    fn render_footer(
+        &self,
+        _window: &mut Window,
+        _cx: &mut Context<Picker<Self>>,
+    ) -> Option<AnyElement> {
+        let message: SharedString = match &self.pull_requests {
+            None => "Loading pull requests…".into(),
+            Some(Err(error)) => format!("No pull requests: {error}").into(),
+            Some(Ok(_)) => return None,
+        };
+        Some(
+            h_flex()
+                .px_2()
+                .py_1()
+                .child(
+                    Label::new(message)
+                        .size(LabelSize::Small)
+                        .color(Color::Muted)
+                        .truncate(),
+                )
+                .into_any_element(),
+        )
     }
 
     fn render_match(
@@ -170,6 +246,11 @@ impl PickerDelegate for NewWorkspaceDelegate {
                 SharedString::from(format!("New worktree from {base_branch}")),
                 None,
             ),
+            NewWorkspaceChoice::PullRequest(pull_request) => (
+                IconName::PullRequest,
+                SharedString::from(format!("Worktree of PR #{}", pull_request.number)),
+                Some(SharedString::from(pull_request.title.clone())),
+            ),
         };
         Some(
             ListItem::new(ix)
@@ -185,10 +266,29 @@ impl PickerDelegate for NewWorkspaceDelegate {
                             Label::new(detail)
                                 .size(LabelSize::Small)
                                 .color(Color::Muted)
+                                .truncate()
                         })),
                 ),
         )
     }
+}
+
+#[cfg(test)]
+pub(crate) fn new_workspace_choices_for_test(
+    pull_requests: Vec<ForgeSearchItem>,
+    branches: Vec<String>,
+    query: &str,
+) -> Vec<NewWorkspaceChoice> {
+    let mut delegate = NewWorkspaceDelegate {
+        project_name: "project".into(),
+        branches: Some(branches),
+        pull_requests: Some(Ok(pull_requests)),
+        matches: Vec::new(),
+        selected_index: 0,
+        on_confirm: Rc::new(|_, _, _| {}),
+    };
+    delegate.set_matches(query);
+    delegate.matches
 }
 
 /// A project the new workspace can go in: one daemon's placement of it.

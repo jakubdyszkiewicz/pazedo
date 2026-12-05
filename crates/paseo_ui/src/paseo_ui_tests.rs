@@ -861,6 +861,31 @@ async fn test_next_and_previous_workspace_follow_the_sidebar_order(cx: &mut Test
     );
 }
 
+#[test]
+fn test_new_workspace_offers_pull_requests() {
+    use crate::new_workspace::{NewWorkspaceChoice, new_workspace_choices_for_test};
+    let pull_request: paseo_client::protocol::ForgeSearchItem = serde_json::from_value(json!({
+        "kind": "change_request", "forge": "github", "number": 52, "title": "Restructure the docs",
+        "url": "", "state": "OPEN", "headRefName": "docs-structure"
+    }))
+    .unwrap();
+    let branches = vec!["main".to_string(), "docs-structure".to_string()];
+    let labels = |query: &str| -> Vec<String> {
+        new_workspace_choices_for_test(vec![pull_request.clone()], branches.clone(), query)
+            .into_iter()
+            .map(|choice| match choice {
+                NewWorkspaceChoice::Local => "local".to_string(),
+                NewWorkspaceChoice::PullRequest(pull_request) => format!("#{}", pull_request.number),
+                NewWorkspaceChoice::Worktree { base_branch } => base_branch,
+            })
+            .collect()
+    };
+    assert_eq!(labels(""), ["local", "#52", "main", "docs-structure"]);
+    assert_eq!(labels("#52"), ["#52"], "by number");
+    assert_eq!(labels("restructure"), ["#52"], "by title");
+    assert_eq!(labels("docs-str"), ["#52", "docs-structure"], "by branch");
+}
+
 #[gpui::test]
 async fn test_typing_in_the_sidebar_selects_a_matching_workspace(cx: &mut TestAppContext) {
     init_test(cx);
