@@ -372,6 +372,10 @@ pub struct PaseoSidebar {
     /// Ids of the workspaces opened from Pazedo, most recent first, for the workspace switcher.
     /// Paseo's ids are random, so ids alone tell daemons' workspaces apart.
     recent_workspaces: Vec<String>,
+    /// Workspaces the daemon is creating, by a creation id, with what they are: a row each,
+    /// since a worktree (above all one checking out a pull request) can take a while.
+    creating_workspaces: Vec<(usize, SharedString)>,
+    next_creation_id: usize,
     /// Scroll to the selected row once rendered: its section was just expanded.
     scroll_to_selection: bool,
     /// The machine menus of projects on several daemons, so the keyboard can open them too.
@@ -432,6 +436,8 @@ impl PaseoSidebar {
             selectable_rows: Vec::new(),
             type_ahead: TypeAhead::default(),
             hidden_workspaces: HashMap::default(),
+            creating_workspaces: Vec::new(),
+            next_creation_id: 0,
             recent_workspaces: KeyValueStore::global(cx)
                 .read_kvp(RECENT_WORKSPACES_KEY)
                 .log_err()
@@ -1211,6 +1217,29 @@ impl PaseoSidebar {
     }
 
     #[cfg(test)]
+    pub(crate) fn creating_workspace_messages(&self) -> Vec<SharedString> {
+        self.creating_workspaces
+            .iter()
+            .map(|(_, message)| message.clone())
+            .collect()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn create_workspace_for_test(
+        &mut self,
+        store: Entity<PaseoStore>,
+        message: SharedString,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let source = WorkspaceSource::Directory {
+            path: "/sandbox".into(),
+            project_id: None,
+        };
+        self.create_workspace(store, source, message, window, cx);
+    }
+
+    #[cfg(test)]
     pub(crate) fn workspace_order_ids(&self, cx: &App) -> Vec<String> {
         self.workspace_order(cx)
             .into_iter()
@@ -1507,9 +1536,22 @@ impl PaseoSidebar {
             open_new_workspace_picker(
                 workspace,
                 &store.clone(),
-                project_name,
+                project_name.clone(),
                 root_path.clone(),
                 move |choice, window, cx| {
+                    let message: SharedString = match &choice {
+                        NewWorkspaceChoice::Local => {
+                            format!("Creating a workspace in {project_name}…")
+                        }
+                        NewWorkspaceChoice::Worktree { base_branch } => {
+                            format!("Creating a worktree of {project_name} from {base_branch}…")
+                        }
+                        NewWorkspaceChoice::PullRequest(pull_request) => format!(
+                            "Checking out PR #{} of {project_name}…",
+                            pull_request.number
+                        ),
+                    }
+                    .into();
                     let source = match choice {
                         NewWorkspaceChoice::Local => WorkspaceSource::Directory {
                             path: root_path.clone(),
@@ -1540,7 +1582,7 @@ impl PaseoSidebar {
                     };
                     sidebar
                         .update(cx, |sidebar, cx| {
-                            sidebar.create_workspace(store.clone(), source, window, cx)
+                            sidebar.create_workspace(store.clone(), source, message, window, cx)
                         })
                         .ok();
                 },
@@ -1554,21 +1596,37 @@ impl PaseoSidebar {
         &mut self,
         store: Entity<PaseoStore>,
         source: WorkspaceSource,
+        message: SharedString,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let creation_id = self.next_creation_id;
+        self.next_creation_id += 1;
+        self.creating_workspaces.push((creation_id, message));
+        cx.notify();
         let create = store.update(cx, |store, cx| store.create_workspace(source, cx));
         cx.spawn_in(window, async move |this, cx| {
-            let workspace = create.await?;
-            let activate = this.update_in(cx, |this, window, cx| {
-                this.activate_workspace(&store, &workspace.id, window, cx)
-            })?;
-            if let Some(activate) = activate {
-                let zed_workspace = activate.await?;
-                PaseoPanel::reveal_when_ready(&zed_workspace, cx)
-                    .await
-                    .log_err();
+            let workspace = create.await;
+            // Until the workspace is open, which for a remote daemon means connecting first.
+            let opened = async {
+                let workspace = workspace?;
+                let activate = this.update_in(cx, |this, window, cx| {
+                    this.activate_workspace(&store, &workspace.id, window, cx)
+                })?;
+                if let Some(activate) = activate {
+                    let zed_workspace = activate.await?;
+                    PaseoPanel::reveal_when_ready(&zed_workspace, cx)
+                        .await
+                        .log_err();
+                }
+                anyhow::Ok(workspace)
             }
+            .await;
+            this.update(cx, |this, cx| {
+                this.creating_workspaces.retain(|(id, _)| *id != creation_id);
+                cx.notify();
+            })?;
+            let workspace = opened?;
             // The daemon names a new workspace after its worktree; offer to name it right away.
             // Only now: opening the workspace moves the focus, which would end the rename.
             this.update_in(cx, |this, window, cx| {
@@ -1917,6 +1975,30 @@ impl PaseoSidebar {
         });
     }
 
+    /// A row with a spinner for work in progress, like a clone or a new workspace.
+    fn render_progress_row(message: SharedString, cx: &App) -> AnyElement {
+        h_flex()
+            .flex_none()
+            .gap_1p5()
+            .px_2()
+            .py_1p5()
+            .border_b_1()
+            .border_color(cx.theme().colors().border_variant)
+            .child(
+                Icon::new(IconName::ArrowCircle)
+                    .size(IconSize::Small)
+                    .color(Color::Muted)
+                    .with_rotate_animation(2),
+            )
+            .child(
+                Label::new(message)
+                    .size(LabelSize::Small)
+                    .color(Color::Muted)
+                    .truncate(),
+            )
+            .into_any_element()
+    }
+
     /// A row for each repository the daemon is cloning.
     fn render_clones(
         &self,
@@ -1934,26 +2016,7 @@ impl PaseoSidebar {
                 } else {
                     format!("Cloning {repository}…")
                 };
-                h_flex()
-                    .flex_none()
-                    .gap_1p5()
-                    .px_2()
-                    .py_1p5()
-                    .border_b_1()
-                    .border_color(cx.theme().colors().border_variant)
-                    .child(
-                        Icon::new(IconName::ArrowCircle)
-                            .size(IconSize::Small)
-                            .color(Color::Muted)
-                            .with_rotate_animation(2),
-                    )
-                    .child(
-                        Label::new(message)
-                            .size(LabelSize::Small)
-                            .color(Color::Muted)
-                            .truncate(),
-                    )
-                    .into_any_element()
+                Self::render_progress_row(message.into(), cx)
             })
             .collect()
     }
@@ -3095,6 +3158,9 @@ impl Render for PaseoSidebar {
                 for clone in self.render_clones(store, several_daemons, cx) {
                     rows.push(clone);
                 }
+            }
+            for (_, message) in &self.creating_workspaces {
+                rows.push(Self::render_progress_row(message.clone(), cx));
             }
             match self.grouping {
                 Grouping::Status => self.render_status_groups(

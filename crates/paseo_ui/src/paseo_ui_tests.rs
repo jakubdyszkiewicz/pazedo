@@ -887,6 +887,30 @@ fn test_new_workspace_offers_pull_requests() {
 }
 
 #[gpui::test]
+async fn test_a_workspace_being_created_has_a_row_until_it_ends(cx: &mut TestAppContext) {
+    init_test(cx);
+    let fs = FakeFs::new(cx.executor());
+    fs.insert_tree(path!("/sandbox"), json!({ "main.rs": "" }))
+        .await;
+    let project = Project::test(fs, [path!("/sandbox").as_ref()], cx).await;
+    let (multi_workspace, cx) =
+        cx.add_window_view(|window, cx| MultiWorkspace::test_new(project, window, cx));
+    let (sidebar, store) = sidebar_with_directory(&multi_workspace, cx);
+    // The store has no daemon connection, so the creation fails.
+    sidebar.update_in(cx, |sidebar, window, cx| {
+        sidebar.create_workspace_for_test(store.clone(), "Checking out PR #52…".into(), window, cx);
+        assert_eq!(sidebar.creating_workspace_messages(), ["Checking out PR #52…"]);
+    });
+    cx.run_until_parked();
+    sidebar.read_with(cx, |sidebar, _| {
+        assert!(
+            sidebar.creating_workspace_messages().is_empty(),
+            "the row goes when the creation fails"
+        );
+    });
+}
+
+#[gpui::test]
 async fn test_typing_in_the_sidebar_selects_a_matching_workspace(cx: &mut TestAppContext) {
     init_test(cx);
     let fs = FakeFs::new(cx.executor());

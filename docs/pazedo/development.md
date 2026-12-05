@@ -348,7 +348,13 @@ daemon's `forge.search`, up to 50), and a new worktree off each branch, in that 
 filters pull requests by number, title or branch. When the daemon cannot list them (its machine
 is not signed in to GitHub with `gh`, or the repository is not on GitHub), the picker's footer
 says why. Covered by `test_new_workspace_offers_pull_requests` (2026-12-05); not verified with a
-real pull request, because neither daemon on this Mac is signed in to GitHub. A workspace created from the sidebar opens and then starts
+real pull request, because neither daemon on this Mac is signed in to GitHub. While the daemon creates
+the workspace and Pazedo opens it, the sidebar shows a row with a spinner at the top, like a
+clone's: "Checking out PR #52 of agency…", "Creating a worktree of agency from main…" or
+"Creating a workspace in agency…"; it goes when the workspace is open (then the rename starts)
+or the creation fails. A PR checkout took about 10 s on the user's dev box, with nothing on
+screen before this row. Covered by `test_a_workspace_being_created_has_a_row_until_it_ends`
+(2026-12-05); not seen in a build. A workspace created from the sidebar opens and then starts
 renaming, with the daemon's name (its worktree's) selected, so typing names it and escape keeps
 it. Verified 2026-11-15 in a dev build: cmd-n on a workspace row opened its project's picker,
 a local checkout was created and renamed by typing. Typing letters in the focused sidebar searches the workspaces'
