@@ -65,6 +65,12 @@ incremental with limited debug info by the script (Cargo's `CARGO_PROFILE_RELEAS
 variables, so `Cargo.toml` is unchanged), into `target/release-fast/Pazedo.app`: for test builds.
 `script/pazedo/release` only uses `target/release/Pazedo.app`, so a fast build is never
 published.
+Measured 2026-12-05 with the remote servers reused: the first `--fast` build took 22 min 37 s
+(everything compiled once for the profile; `target/release-fast` added about 25 GB), and a
+rebuild after a change in `paseo_ui` 1 min 7 s to 1 min 27 s, of which Cargo took 18 to 36 s and
+the rest is bundling and signing the 470 MB binary. A full release build after such a change is
+the app's 15 min 40 s, the servers now reused. Not verified: how a fast build runs compared
+with a release one (it has no LTO).
 
 Both modes reuse the remote servers when nothing they are built from changed: the script lists
 the repository's crates `remote_server` depends on (`cargo tree`, 99 of them on 2026-12-05; not
