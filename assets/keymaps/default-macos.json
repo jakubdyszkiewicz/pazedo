@@ -1831,7 +1831,9 @@
   // cmd-_ (cmd-shift-minus) in the sidebar collapses every project or status section, and cmd-+
   // (cmd-shift-=) expands them all; elsewhere cmd-+ still increases the font size.
   // ctrl-cmd-] and ctrl-cmd-[ open the next and previous Paseo workspace in the sidebar's order,
-  // and ctrl-cmd-p searches the workspaces, most recently opened first, from anywhere.
+  // and ctrl-cmd-p searches the workspaces, most recently opened first, from anywhere. Zed's keys
+  // for resizing the focused dock (ctrl-alt-=, ctrl-alt--, ctrl-alt-0) resize the sidebar, which
+  // is outside `Workspace`, so it needs them bound in its own context.
   {
     "context": "PaseoSidebar",
     "use_key_equivalents": true,
@@ -1844,6 +1846,9 @@
       "ctrl-cmd-]": "paseo::NextWorkspace",
       "ctrl-cmd-[": "paseo::PreviousWorkspace",
       "ctrl-cmd-p": "paseo::SwitchWorkspace",
+      "ctrl-alt-0": "workspace::ResetActiveDockSize",
+      "ctrl-alt--": ["workspace::DecreaseActiveDockSize", { "px": 0 }],
+      "ctrl-alt-=": ["workspace::IncreaseActiveDockSize", { "px": 0 }],
     },
   },
   {

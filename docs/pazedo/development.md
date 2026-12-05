@@ -429,6 +429,15 @@ machine shows Zed's connection modal, which replaces the switcher, and doing tha
 switcher handled enter panicked (found by the user 2026-12-05 in a release build, switching to
 a workspace on the dev box; the test only opens local workspaces, so it did not catch it).
 
+Zed's actions for resizing the focused dock resize the sidebar while it has focus:
+`workspace::IncreaseActiveDockSize` and `DecreaseActiveDockSize` by their `px` (the UI font size
+for 0, as for docks), within the width the sidebar allows when dragged, and
+`workspace::ResetActiveDockSize` back to the default width. The sidebar is outside the
+`Workspace` element, so a binding in the `Workspace` context does not reach it: Zed's default
+keys (ctrl-alt-=, ctrl-alt--, ctrl-alt-0) are bound again in `PaseoSidebar`, and a keymap that
+moves them must bind them in `PaseoSidebar` too. Like a dragged width, the new width lasts until
+Pazedo quits. Covered by `test_revealing_the_open_workspace_expands_its_project` (2026-12-05).
+
 cmd-shift-minus (`paseo_sidebar::CollapseAll`, bound as `cmd-_` in `PaseoSidebar` only)
 collapses every project, or every status section when grouping by status; a selected workspace
 hands the selection to its header. Verified 2026-11-16 in a dev build with the real key: all four

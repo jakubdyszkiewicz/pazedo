@@ -1108,6 +1108,11 @@ impl PaseoSidebar {
         });
     }
 
+    fn resize_by(&mut self, delta: Pixels, cx: &mut Context<Self>) {
+        let width = self.width + delta;
+        Sidebar::set_width(self, Some(width), cx);
+    }
+
     fn toggle_grouping(
         &mut self,
         _: &ToggleGrouping,
@@ -2902,6 +2907,15 @@ fn sort_project_rows(rows: &mut [(Entity<PaseoStore>, WorkspaceEntry)]) {
     });
 }
 
+/// The step of Zed's dock resize actions: their `px`, or the UI font size for 0.
+fn resize_step(px: u32, cx: &App) -> Pixels {
+    if px == 0 {
+        theme_settings::ThemeSettings::get_global(cx).ui_font_size(cx)
+    } else {
+        gpui::px(px as f32)
+    }
+}
+
 const STATUS_BUCKETS: [WorkspaceStatus; 5] = [
     WorkspaceStatus::NeedsInput,
     WorkspaceStatus::Failed,
@@ -3238,6 +3252,22 @@ impl Render for PaseoSidebar {
             .on_action(cx.listener(|this, _: &RevealActiveWorkspace, _window, cx| {
                 this.reveal_active_workspace(cx)
             }))
+            // Zed's keys for resizing the focused dock resize the sidebar while it has focus.
+            .on_action(cx.listener(
+                |this, action: &workspace::IncreaseActiveDockSize, _window, cx| {
+                    this.resize_by(resize_step(action.px, cx), cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, action: &workspace::DecreaseActiveDockSize, _window, cx| {
+                    this.resize_by(-resize_step(action.px, cx), cx)
+                },
+            ))
+            .on_action(cx.listener(
+                |this, _: &workspace::ResetActiveDockSize, _window, cx| {
+                    Sidebar::set_width(this, None, cx)
+                },
+            ))
             .on_action(cx.listener(
                 |this, _: &workspace_actions::NewWorkspace, window, cx| {
                     this.open_new_workspace_project_picker(true, window, cx)

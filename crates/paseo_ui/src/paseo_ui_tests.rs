@@ -638,6 +638,18 @@ async fn test_revealing_the_open_workspace_expands_its_project(cx: &mut TestAppC
     assert!(sidebar_is_focused(cx), "revealing again keeps the focus");
     assert_eq!(selected(cx).as_deref(), Some("workspace wks_second"));
 
+    // Zed's dock resize actions resize the focused sidebar.
+    let width = |cx: &mut VisualTestContext| {
+        sidebar.read_with(cx, |sidebar, cx| workspace::Sidebar::width(sidebar, cx))
+    };
+    let default_width = width(cx);
+    press(&workspace::IncreaseActiveDockSize { px: 20 }, cx);
+    assert_eq!(width(cx), default_width + gpui::px(20.));
+    press(&workspace::DecreaseActiveDockSize { px: 30 }, cx);
+    assert_eq!(width(cx), default_width - gpui::px(10.));
+    press(&workspace::ResetActiveDockSize, cx);
+    assert_eq!(width(cx), default_width);
+
     // Renaming from the editor opens the sidebar and edits the open workspace's title there.
     press(&crate::sidebar::CollapseAll, cx);
     press(&menu::Cancel, cx);
