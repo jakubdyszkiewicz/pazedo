@@ -78,7 +78,10 @@ and `target/release-fast` inside it is a symlink back to the internal disk
 the same one-line `paseo_ui` change each: on the external disk Cargo took 31 to 57 s (42 s on
 average) and the whole bundle 65 to 85 s (74 s); on the internal disk Cargo took 16 to 36 s
 (16.5 s after the first run) and the bundle 20 to 39 s (20 s). Copying it with `ditto` kept the
-timestamps, so Cargo rebuilt nothing after the move.
+timestamps, so Cargo rebuilt nothing after the move. A cold `--fast` build (empty
+`release-fast`, remote servers reused, same code) took 18 min 2 s on the internal disk (Cargo
+17 min 56 s) against 22 min 37 s on the external one (Cargo 21 min 46 s): about 20% faster,
+where a small rebuild was 3.5 times as fast. Cold builds spend most of their time compiling.
 
 Both modes reuse the remote servers when nothing they are built from changed: the script lists
 the repository's crates `remote_server` depends on (`cargo tree`, 99 of them on 2026-12-05; not
