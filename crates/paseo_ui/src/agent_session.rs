@@ -1400,7 +1400,7 @@ fn raise_questions(
     .detach_and_log_err(cx);
 }
 
-type QuestionFormContent = std::collections::BTreeMap<String, acp_v2::ElicitationContentValue>;
+type QuestionFormContent = indexmap::IndexMap<String, acp_v2::ElicitationContentValue>;
 
 fn question_choice_field(index: usize) -> String {
     format!("question_{index:02}")

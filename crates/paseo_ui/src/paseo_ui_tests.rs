@@ -712,6 +712,10 @@ async fn test_next_and_previous_workspace_follow_the_sidebar_order(cx: &mut Test
     });
     let sidebar =
         cx.update(|window, cx| cx.new(|cx| PaseoSidebar::new(multi_workspace.clone(), window, cx)));
+    // The key-value store is shared by the tests of a process, and the grouping is kept there.
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.set_grouping(crate::Grouping::Project, cx)
+    });
     let status_workspace = |id: &str, project: &str, dir: &str, created: &str, status, entered| {
         let mut value = with_status(workspace(id, project, dir, created), status);
         value.status_entered_at = Some(entered);
@@ -996,6 +1000,10 @@ fn sidebar_with_directory(
     });
     let sidebar =
         cx.update(|window, cx| cx.new(|cx| PaseoSidebar::new(multi_workspace.clone(), window, cx)));
+    // The key-value store is shared by the tests of a process, and the grouping is kept there.
+    sidebar.update(cx, |sidebar, cx| {
+        sidebar.set_grouping(crate::Grouping::Project, cx)
+    });
     sidebar.update(cx, |sidebar, cx| {
         store.update(cx, |store, _| {
             store.begin_sync();
