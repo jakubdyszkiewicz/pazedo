@@ -8,9 +8,8 @@ use gpui::{
     Window, px,
 };
 use paseo_client::protocol::{
-    CheckStatus, ChecksStatus, Mergeable, PullRequest, ReviewDecision, SetupStatus, Workspace,
-    WorkspaceKind,
-    ChangeRequestCheckoutSource, WorkspaceSource, WorkspaceStatus, WorktreeAction,
+    ChangeRequestCheckoutSource, CheckStatus, ChecksStatus, Mergeable, PullRequest, ReviewDecision,
+    SetupStatus, Workspace, WorkspaceKind, WorkspaceSource, WorkspaceStatus, WorktreeAction,
 };
 use platform_title_bar::{SidebarWindowControls, TitleBarSettings, apply_title_bar_insets};
 use settings::Settings as _;
@@ -33,8 +32,11 @@ use workspace::{
 use crate::{
     add_project::{open_add_project_picker, open_clone_project_picker},
     daemon_auth::PasswordPrompt,
-    new_workspace::{NewWorkspaceChoice, ProjectChoice, open_new_workspace_picker, open_project_picker},
+    new_workspace::{
+        NewWorkspaceChoice, ProjectChoice, open_new_workspace_picker, open_project_picker,
+    },
     panel::PaseoPanel,
+    setup::{SetupTooltip, open_setup_log, setup_log_text},
     store::{ConnectionStatus, PaseoDaemons, PaseoStore, ProjectGroup, WorkspaceEntry},
     workspace_switcher::{SwitcherItem, open_workspace_switcher},
 };
@@ -880,9 +882,7 @@ impl PaseoSidebar {
         cx: &mut Context<Self>,
     ) {
         let preselected: Option<(EntityId, String)> = match &self.selected_entry {
-            Some(SidebarEntry::Project(key)) if from_sidebar => {
-                Some((key.daemon, key.id.clone()))
-            }
+            Some(SidebarEntry::Project(key)) if from_sidebar => Some((key.daemon, key.id.clone())),
             _ => self
                 .target_workspace(from_sidebar, cx)
                 .and_then(|(store, workspace_id)| {
@@ -952,10 +952,7 @@ impl PaseoSidebar {
 
     /// Every workspace in the sidebar's order, collapsed sections included, with its project's
     /// name.
-    fn workspace_order(
-        &self,
-        cx: &App,
-    ) -> Vec<(Entity<PaseoStore>, SharedString, WorkspaceEntry)> {
+    fn workspace_order(&self, cx: &App) -> Vec<(Entity<PaseoStore>, SharedString, WorkspaceEntry)> {
         let stores = self.stores(cx);
         match self.grouping {
             Grouping::Status => status_buckets(&stores, cx)
@@ -1093,12 +1090,7 @@ impl PaseoSidebar {
                                     DaemonItemKey::new(&item.store, &item.workspace_id),
                                 ));
                                 sidebar.scroll_to_selection = true;
-                                sidebar.open_workspace(
-                                    &item.store,
-                                    &item.workspace_id,
-                                    window,
-                                    cx,
-                                );
+                                sidebar.open_workspace(&item.store, &item.workspace_id, window, cx);
                             })
                             .ok();
                     });
@@ -1640,7 +1632,8 @@ impl PaseoSidebar {
             }
             .await;
             this.update(cx, |this, cx| {
-                this.creating_workspaces.retain(|(id, _)| *id != creation_id);
+                this.creating_workspaces
+                    .retain(|(id, _)| *id != creation_id);
                 cx.notify();
             })?;
             let workspace = opened?;
@@ -1656,6 +1649,104 @@ impl PaseoSidebar {
         })
         .detach_and_prompt_err(
             "Could not create the workspace",
+            window,
+            cx,
+            |error, _, _| Some(format!("{error:#}")),
+        );
+    }
+
+    /// The setup commands' state while they run or after they failed: hovering shows each
+    /// command's progress, clicking opens the log.
+    fn render_setup_status(
+        &self,
+        store: &Entity<PaseoStore>,
+        key: &DaemonItemKey,
+        workspace_id: &str,
+        status: SetupStatus,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let (label, color) = match status {
+            SetupStatus::Running => ("Setting up", Color::Muted),
+            SetupStatus::Failed => ("Setup failed", Color::Error),
+            SetupStatus::Blocked => ("Setup blocked", Color::Warning),
+            SetupStatus::Completed | SetupStatus::Unknown => return None,
+        };
+        let icon = if status == SetupStatus::Running {
+            // The same spinner as the row of a workspace being created, which this continues.
+            Icon::new(IconName::ArrowCircle)
+                .size(IconSize::XSmall)
+                .color(color)
+                .with_rotate_animation(2)
+                .into_any_element()
+        } else {
+            Icon::new(IconName::Warning)
+                .size(IconSize::XSmall)
+                .color(color)
+                .into_any_element()
+        };
+        Some(
+            h_flex()
+                .id(key.element_id("paseo-setup-status"))
+                .flex_none()
+                .gap_0p5()
+                .child(icon)
+                .child(Label::new(label).size(LabelSize::Small).color(color))
+                .tooltip({
+                    let store = store.clone();
+                    let workspace_id = workspace_id.to_string();
+                    move |_, cx| {
+                        let store = store.clone();
+                        let workspace_id = workspace_id.clone();
+                        cx.new(|cx| SetupTooltip::new(store, workspace_id, cx))
+                            .into()
+                    }
+                })
+                .on_click(cx.listener({
+                    let store = store.clone();
+                    let workspace_id = workspace_id.to_string();
+                    move |this, _, window, cx| {
+                        cx.stop_propagation();
+                        this.show_setup_log(&store, &workspace_id, window, cx);
+                    }
+                }))
+                .into_any_element(),
+        )
+    }
+
+    /// Opens the workspace and its setup log in a tab.
+    fn show_setup_log(
+        &mut self,
+        store: &Entity<PaseoStore>,
+        workspace_id: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let log = {
+            let store = store.read(cx);
+            store
+                .workspace(workspace_id)
+                .zip(store.setup_snapshot(workspace_id))
+                .map(|(workspace, snapshot)| {
+                    (
+                        format!("Setup log: {}", workspace.name),
+                        setup_log_text(snapshot),
+                    )
+                })
+        };
+        let Some((title, text)) = log else {
+            // Nothing to show before the daemon reported a command.
+            self.open_workspace(store, workspace_id, window, cx);
+            return;
+        };
+        let Some(activate) = self.activate_workspace(store, workspace_id, window, cx) else {
+            return;
+        };
+        cx.spawn_in(window, async move |_, cx| {
+            let workspace = activate.await?;
+            open_setup_log(&workspace, title, text, cx)
+        })
+        .detach_and_prompt_err(
+            "Could not show the setup log",
             window,
             cx,
             |error, _, _| Some(format!("{error:#}")),
@@ -2674,15 +2765,18 @@ impl PaseoSidebar {
                     ),
             );
         }
-        let setup_status = workspace.setup_status;
-        if origin.is_some() || pull_request.is_some() || setup_status.is_some() {
+        let setup = workspace
+            .setup_status
+            .and_then(|status| self.render_setup_status(store, &key, &workspace.id, status, cx));
+        if origin.is_some() || pull_request.is_some() || setup.is_some() {
             item = item.trailing_metadata(render_row_details(
                 &key,
                 origin,
                 pull_request.as_ref(),
-                setup_status,
+                setup,
             ));
         }
+        let has_setup_log = store.read(cx).setup_snapshot(&workspace.id).is_some();
 
         let agent_count = entry.agents.len();
         let running_agent_count = entry.running_agent_count();
@@ -2730,6 +2824,18 @@ impl PaseoSidebar {
                         })
                         .when_some(pull_request_url, |menu, url| {
                             menu.entry("Open Pull Request", None, move |_, cx| cx.open_url(&url))
+                        })
+                        .when(has_setup_log, |menu| {
+                            let sidebar = sidebar.clone();
+                            let store = store.clone();
+                            let workspace_id = workspace_id.clone();
+                            menu.entry("Show Setup Log", None, move |window, cx| {
+                                sidebar
+                                    .update(cx, |sidebar, cx| {
+                                        sidebar.show_setup_log(&store, &workspace_id, window, cx)
+                                    })
+                                    .ok();
+                            })
                         })
                         .separator()
                         .entry(
@@ -2963,7 +3069,7 @@ fn render_row_details(
     key: &DaemonItemKey,
     origin: Option<RowOrigin>,
     pull_request: Option<&PullRequest>,
-    setup_status: Option<SetupStatus>,
+    setup: Option<AnyElement>,
 ) -> AnyElement {
     let separator = || {
         Label::new("•")
@@ -3004,7 +3110,7 @@ fn render_row_details(
             parts.push(detail(IconName::Server, host, true));
         }
     }
-    if let Some(setup) = setup_status.and_then(|status| render_setup_status(key, status)) {
+    if let Some(setup) = setup {
         parts.push(setup);
     }
     if let Some(pull_request) = pull_request {
@@ -3018,51 +3124,6 @@ fn render_row_details(
         row = row.child(part);
     }
     row.into_any_element()
-}
-
-/// The worktree setup commands' state while they run or after they failed.
-fn render_setup_status(key: &DaemonItemKey, status: SetupStatus) -> Option<AnyElement> {
-    let (label, tooltip, color) = match status {
-        SetupStatus::Running => (
-            "Setting up",
-            "Running the project's worktree setup commands",
-            Color::Muted,
-        ),
-        SetupStatus::Failed => (
-            "Setup failed",
-            "The project's worktree setup commands failed",
-            Color::Error,
-        ),
-        SetupStatus::Blocked => (
-            "Setup blocked",
-            "The daemon did not run the worktree setup commands of a pull request from another repository",
-            Color::Warning,
-        ),
-        SetupStatus::Completed | SetupStatus::Unknown => return None,
-    };
-    let icon = if status == SetupStatus::Running {
-        // The same spinner as the row of a workspace being created, which this continues.
-        Icon::new(IconName::ArrowCircle)
-            .size(IconSize::XSmall)
-            .color(color)
-            .with_rotate_animation(2)
-            .into_any_element()
-    } else {
-        Icon::new(IconName::Warning)
-            .size(IconSize::XSmall)
-            .color(color)
-            .into_any_element()
-    };
-    Some(
-        h_flex()
-            .id(key.element_id("paseo-setup-status"))
-            .flex_none()
-            .gap_0p5()
-            .child(icon)
-            .child(Label::new(label).size(LabelSize::Small).color(color))
-            .tooltip(Tooltip::text(tooltip))
-            .into_any_element(),
-    )
 }
 
 /// The pull request's number and its CI's state, e.g. "<PR icon> 5 · CI ✓", with the details
@@ -3319,41 +3380,41 @@ impl Render for PaseoSidebar {
                     this.resize_by(-resize_step(action.px, cx), cx)
                 },
             ))
-            .on_action(cx.listener(
-                |this, _: &workspace::ResetActiveDockSize, _window, cx| {
+            .on_action(
+                cx.listener(|this, _: &workspace::ResetActiveDockSize, _window, cx| {
                     Sidebar::set_width(this, None, cx)
-                },
-            ))
-            .on_action(cx.listener(
-                |this, _: &workspace_actions::NewWorkspace, window, cx| {
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &workspace_actions::NewWorkspace, window, cx| {
                     this.open_new_workspace_project_picker(true, window, cx)
-                },
-            ))
-            .on_action(cx.listener(
-                |this, _: &workspace_actions::RenameWorkspace, window, cx| {
+                }),
+            )
+            .on_action(
+                cx.listener(|this, _: &workspace_actions::RenameWorkspace, window, cx| {
                     this.rename_target_workspace(true, window, cx)
-                },
-            ))
+                }),
+            )
             .on_action(cx.listener(
                 |this, _: &workspace_actions::ArchiveWorkspace, window, cx| {
                     this.archive_target_workspace(true, window, cx)
                 },
             ))
-            .on_action(cx.listener(
-                |this, _: &workspace_actions::NextWorkspace, window, cx| {
+            .on_action(
+                cx.listener(|this, _: &workspace_actions::NextWorkspace, window, cx| {
                     this.open_adjacent_workspace(true, window, cx)
-                },
-            ))
+                }),
+            )
             .on_action(cx.listener(
                 |this, _: &workspace_actions::PreviousWorkspace, window, cx| {
                     this.open_adjacent_workspace(false, window, cx)
                 },
             ))
-            .on_action(cx.listener(
-                |this, _: &workspace_actions::SwitchWorkspace, window, cx| {
+            .on_action(
+                cx.listener(|this, _: &workspace_actions::SwitchWorkspace, window, cx| {
                     this.open_workspace_switcher(window, cx)
-                },
-            ))
+                }),
+            )
             .on_key_down(cx.listener(Self::type_ahead_key))
             .font(ui_font)
             .map(|this| match window.window_decorations() {

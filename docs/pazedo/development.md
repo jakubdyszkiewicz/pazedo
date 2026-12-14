@@ -407,12 +407,30 @@ gone. Meanwhile the workspace row shows a spinner and "Setting up" next to its b
 "Setup failed" (red) or "Setup blocked" (a pull request from another repository, which the
 daemon does not set up until allowed) afterwards; nothing once setup has completed, or when
 there is none. The row reads the workspace's `setupStatus`, which the daemon re-sends when it
-changes. Verified 2026-12-14 against the 0.19.2 test daemon with `paseo_debug watch` and
-worktrees of `~/dev/pazedo-sandbox-setup` (setup `echo`, `sleep 25`, `echo`; the
-`failing-setup` branch ends in `exit 1`): `None`, `Running`, then `Completed` or `Failed`.
-The rendering is checked in the screenshot runner's fixture (`brave-otter` and `quiet-heron`
-in `sidebar-connected.png`); not seen in a running build, because this session had no
-Screen Recording permission. Typing letters in the focused sidebar searches the workspaces'
+changes. Hovering the label shows each command so far (later ones are not known until they
+start) with a check, a spinner or a cross, its time (a running command's counts up from when
+Pazedo first saw it running, so it starts late if Pazedo connected mid-command), its exit code
+if it failed, the last lines of the running or failed command's output and the daemon's error.
+Clicking the label, or Show Setup Log in the row's menu, opens the workspace and the whole log
+in a read-only tab. The store follows a workspace's setup (`workspace.setup.subscribe.request`)
+while its `setupStatus` is running, failed or blocked, again after reconnecting, and releases
+the subscription once setup completed or the workspace went away. Failed setups cannot be run
+again: the daemon's `workspace.setup.run.request` only runs a blocked setup.
+
+Verified 2026-12-14 against the 0.19.2 test daemon with worktrees of
+`~/dev/pazedo-sandbox-setup` (setup `echo`, `sleep 25`, `echo`; the `failing-setup` branch ends
+in `exit 1`): first `setupStatus` alone with `paseo_debug watch` (`None`, `Running`, then
+`Completed` or `Failed`), then the whole feature with the screenshot runner's live mode
+(`PAZEDO_PASEO_ENDPOINT=127.0.0.1:6868 PAZEDO_SCREENSHOT_SETUP=1 PAZEDO_SCREENSHOT_HOVER=150,677`,
+then `script/pazedo/paseo-test workspace create --isolation worktree --path
+~/dev/pazedo-sandbox-setup --worktree-slug setup-run1 --new-branch setup-run1`, adding `--base
+failing-setup` for a failure). Pazedo's store received the snapshot (first command completed,
+`sleep 25` running), the row and its tooltip showed it, the snapshot was dropped when setup
+completed, and for the failing branch the tooltip showed the failure and a click opened the log
+tab. The fixture scenarios (`sidebar-setup-running-tooltip.png`,
+`sidebar-setup-failed-tooltip.png`, `setup-log.png`) show a docker-like run. Not seen in a
+running dev build (this session had no Screen Recording permission), and the blocked state was
+not seen live, since that needs a pull request from a fork. Typing letters in the focused sidebar searches the workspaces'
 titles (letters in order, ignoring case; runs of letters, word starts and early matches rank
 higher) and selects the best match without hiding the others, scrolling to it. The typed
 letters show at the bottom of the sidebar, red when nothing matches; backspace takes one back,

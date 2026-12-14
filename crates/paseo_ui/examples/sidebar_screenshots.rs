@@ -19,6 +19,11 @@
 //!
 //! `PAZEDO_SCREENSHOT_BACKGROUND_WORK=1` gives the agent two background tasks before the capture,
 //! since the test daemon's mock provider starts none.
+//!
+//! `PAZEDO_SCREENSHOT_SETUP=1` waits for a new worktree of `~/dev/pazedo-sandbox-setup`, whose
+//! `paseo.json` has slow setup commands, prints the setup states the store sees and captures
+//! `live-setup-*.png`; `PAZEDO_SCREENSHOT_HOVER=x,y` also hovers (and, after a failure, clicks)
+//! the row's setup label there.
 
 #[cfg(not(target_os = "macos"))]
 fn main() {
@@ -44,10 +49,12 @@ mod screenshots {
     use anyhow::{Context as _, Result};
     use chrono::{Duration as ChronoDuration, Utc};
     use gpui::{
-        AppContext as _, Bounds, Entity, VisualTestAppContext, WindowBounds, WindowHandle,
-        WindowOptions, point, px, size,
+        AppContext as _, Bounds, Entity, Focusable as _, VisualTestAppContext, WindowBounds,
+        WindowHandle, WindowOptions, point, px, size,
     };
-    use paseo_client::protocol::{Agent, ProjectSummary, ServerInfo, Workspace};
+    use paseo_client::protocol::{
+        Agent, ProjectSummary, ServerInfo, SetupStatus, Workspace, WorkspaceSetupSnapshot,
+    };
     use paseo_ui::{
         ConnectionStatus, DaemonConfig, Grouping, PaseoAgentItem, PaseoDaemons, PaseoSidebar,
         PaseoStore, PaseoTerminalItem,
@@ -221,6 +228,14 @@ mod screenshots {
         window.update(&mut cx, |_, window, _| window.remove_window())?;
         cx.run_until_parked();
 
+        setup_progress(&store, &project_dir, &app_state, &mut cx, &output_dir)?;
+
+        if let (Ok(endpoint), Ok(_)) = (
+            std::env::var(paseo_ui::ENDPOINT_ENV_VAR),
+            std::env::var("PAZEDO_SCREENSHOT_SETUP"),
+        ) {
+            live_setup(&endpoint, &app_state, &mut cx, &output_dir)?;
+        }
         if let (Ok(endpoint), Ok(agent_id)) = (
             std::env::var(paseo_ui::ENDPOINT_ENV_VAR),
             std::env::var("PAZEDO_SCREENSHOT_AGENT"),
@@ -319,6 +334,258 @@ mod screenshots {
 
     /// Clicks the points in `PAZEDO_SCREENSHOT_CLICK`: `x,y` in window points (the PNGs are
     /// captured at that scale), several separated by `;`. Returns whether it was set.
+    /// The setup tooltips of a running and a failed setup, and the failed one's log.
+    fn setup_progress(
+        store: &Entity<PaseoStore>,
+        project_dir: &std::path::Path,
+        app_state: &Arc<AppState>,
+        cx: &mut VisualTestAppContext,
+        output_dir: &std::path::Path,
+    ) -> Result<()> {
+        cx.update(|cx| PaseoDaemons::set_global_for_test(vec![store.clone()], cx));
+        let directory = project_dir.to_string_lossy().to_string();
+        // Opening the failed workspace's log opens the workspace, so its folder must exist.
+        std::fs::create_dir_all(format!("{directory}-quiet-heron"))?;
+        let snapshot = |value: Value| -> WorkspaceSetupSnapshot {
+            serde_json::from_value(value).expect("valid setup snapshot")
+        };
+        store.update(cx, |store, cx| {
+            let (projects, workspaces, agents) = fixture(&directory);
+            store.load_fixture(connected(), projects, workspaces, agents, cx);
+            store.load_setup_fixture(
+                "wks_sandbox_setting_up",
+                snapshot(json!({
+                    "status": "running",
+                    "error": null,
+                    "detail": {
+                        "type": "worktree_setup",
+                        "worktreePath": "/Users/me/.paseo/worktrees/1a2b3c4d/brave-otter",
+                        "branchName": "brave-otter",
+                        "log": "",
+                        "commands": [
+                            {"index": 1, "command": "cp ../.env .env", "cwd": "/", "log": "",
+                             "status": "completed", "exitCode": 0, "durationMs": 40},
+                            {"index": 2, "command": "docker compose up -d --wait", "cwd": "/",
+                             "status": "running", "exitCode": null,
+                             "log": " Network brave-otter_default  Created\n Container brave-otter-db-1  Started\n Container brave-otter-db-1  Waiting\n Container brave-otter-db-1  Healthy\n Container brave-otter-app-1  Starting\n"},
+                        ],
+                    },
+                })),
+                Duration::from_secs(14),
+                cx,
+            );
+            store.load_setup_fixture(
+                "wks_sandbox_setup_failed",
+                snapshot(json!({
+                    "status": "failed",
+                    "error": "Worktree setup command failed: docker compose up -d --wait",
+                    "detail": {
+                        "type": "worktree_setup",
+                        "worktreePath": format!("{directory}-quiet-heron"),
+                        "branchName": "quiet-heron",
+                        "log": "",
+                        "commands": [
+                            {"index": 1, "command": "cp ../.env .env", "cwd": "/", "log": "",
+                             "status": "completed", "exitCode": 0, "durationMs": 35},
+                            {"index": 2, "command": "docker compose up -d --wait", "cwd": "/",
+                             "status": "failed", "exitCode": 1, "durationMs": 3150,
+                             "log": " Network quiet-heron_default  Created\n Container quiet-heron-db-1  Starting\nError response from daemon: driver failed programming external connectivity on endpoint quiet-heron-db-1: Bind for 0.0.0.0:5432 failed: port is already allocated\n"},
+                        ],
+                    },
+                })),
+                Duration::ZERO,
+                cx,
+            );
+        });
+        let window = open_window(project_dir, app_state, cx)?;
+        for (name, x, y) in [
+            ("sidebar-setup-running-tooltip", 155., 297.),
+            ("sidebar-setup-failed-tooltip", 165., 350.),
+        ] {
+            cx.simulate_mouse_move(
+                window.into(),
+                point(px(x), px(y)),
+                None,
+                gpui::Modifiers::none(),
+            );
+            wait(cx, Duration::from_secs(2))?;
+            let path = output_dir.join(format!("{name}.png"));
+            capture(cx, window, &path)?;
+            println!("{}", path.display());
+        }
+        cx.simulate_click(
+            window.into(),
+            point(px(165.), px(350.)),
+            gpui::Modifiers::none(),
+        );
+        wait(cx, Duration::from_secs(3))?;
+        cx.simulate_mouse_move(
+            window.into(),
+            point(px(700.), px(600.)),
+            None,
+            gpui::Modifiers::none(),
+        );
+        wait(cx, Duration::from_secs(1))?;
+        let path = output_dir.join("setup-log.png");
+        capture(cx, window, &path)?;
+        println!("{}", path.display());
+        window.update(cx, |_, window, _| window.remove_window())?;
+        cx.run_until_parked();
+        Ok(())
+    }
+
+    /// Waits for a new worktree of `~/dev/pazedo-sandbox-setup` (created meanwhile, e.g. with
+    /// `paseo workspace create --isolation worktree`), prints each setup state the store sees and
+    /// captures the sidebar while the setup runs and after it ended.
+    fn live_setup(
+        endpoint: &str,
+        app_state: &Arc<AppState>,
+        cx: &mut VisualTestAppContext,
+        output_dir: &std::path::Path,
+    ) -> Result<()> {
+        let store = cx.update(|cx| {
+            let store = cx.new(|cx| PaseoStore::new(DaemonConfig::local(endpoint), cx));
+            PaseoDaemons::set_global_for_test(vec![store.clone()], cx);
+            store
+        });
+        let root = dirs_home().join("dev/pazedo-sandbox-setup");
+        let workspace_ids = |store: &PaseoStore| -> Vec<(String, String)> {
+            store
+                .project_groups()
+                .into_iter()
+                .filter(|group| std::path::Path::new(group.root_path.as_ref()) == root)
+                .flat_map(|group| group.workspaces)
+                .map(|entry| {
+                    let directory = entry.workspace.directory().to_string();
+                    (entry.workspace.id, directory)
+                })
+                .collect()
+        };
+        pump(cx, Duration::from_secs(15), |cx| {
+            store.read_with(cx, |store, _| !workspace_ids(store).is_empty())
+        })
+        .context("the test daemon did not list pazedo-sandbox-setup")?;
+        let known: Vec<String> = store.read_with(cx, |store, _| {
+            workspace_ids(store).into_iter().map(|(id, _)| id).collect()
+        });
+        println!("waiting for a new worktree of {}", root.display());
+        let mut new_workspace = None;
+        pump(cx, Duration::from_secs(120), |cx| {
+            new_workspace = store.read_with(cx, |store, _| {
+                workspace_ids(store)
+                    .into_iter()
+                    .find(|(id, _)| !known.contains(id))
+            });
+            new_workspace.is_some()
+        })?;
+        let (workspace_id, directory) = new_workspace.context("checked above")?;
+        println!("new workspace {workspace_id}");
+
+        let state = |store: &PaseoStore| {
+            let status = store
+                .workspace(&workspace_id)
+                .and_then(|workspace| workspace.setup_status);
+            let commands = store.setup_snapshot(&workspace_id).map(|snapshot| {
+                snapshot
+                    .detail
+                    .commands
+                    .iter()
+                    .map(|command| format!("{}={:?}", command.command, command.status))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            });
+            (status, commands)
+        };
+        let mut last_state = String::new();
+        let mut print_state = |cx: &mut VisualTestAppContext| {
+            let (status, commands) = store.read_with(cx, |store, _| state(store));
+            let line = format!("setupStatus={status:?} snapshot={commands:?}");
+            if line != last_state {
+                println!("{line}");
+                last_state = line;
+            }
+            (status, commands)
+        };
+        pump(cx, Duration::from_secs(60), |cx| {
+            let (_, commands) = print_state(cx);
+            commands.is_some_and(|commands| commands.contains("=Running"))
+        })?;
+        let window = open_window(&PathBuf::from(&directory), app_state, cx)?;
+        wait(cx, Duration::from_secs(1))?;
+        // The test daemon has many workspaces; typing in the sidebar scrolls to the match.
+        let name = store.read_with(cx, |store, _| {
+            store
+                .workspace(&workspace_id)
+                .map(|workspace| workspace.name.clone())
+                .unwrap_or_default()
+        });
+        window.update(cx, |multi_workspace, window, cx| {
+            if let Some(sidebar) = multi_workspace
+                .sidebar()
+                .and_then(|sidebar| sidebar.to_any().downcast::<PaseoSidebar>().ok())
+            {
+                window.focus(&sidebar.focus_handle(cx), cx);
+            }
+        })?;
+        let keystrokes = name
+            .chars()
+            .filter(char::is_ascii_alphabetic)
+            .map(|character| character.to_string())
+            .collect::<Vec<_>>()
+            .join(" ");
+        cx.simulate_keystrokes(window.into(), &keystrokes);
+        wait(cx, Duration::from_secs(1))?;
+        let path = output_dir.join("live-setup-running.png");
+        capture(cx, window, &path)?;
+        println!("{}", path.display());
+        // `PAZEDO_SCREENSHOT_HOVER=x,y`: the row's setup label, as seen in that capture.
+        let hover = std::env::var("PAZEDO_SCREENSHOT_HOVER")
+            .ok()
+            .and_then(|hover| {
+                let (x, y) = hover.split_once(',')?;
+                Some(point(
+                    px(x.trim().parse().ok()?),
+                    px(y.trim().parse().ok()?),
+                ))
+            });
+        if let Some(position) = hover {
+            cx.simulate_mouse_move(window.into(), position, None, gpui::Modifiers::none());
+            wait(cx, Duration::from_secs(3))?;
+            let path = output_dir.join("live-setup-tooltip.png");
+            capture(cx, window, &path)?;
+            println!("{}", path.display());
+        }
+        pump(cx, Duration::from_secs(120), |cx| {
+            let (status, commands) = print_state(cx);
+            match status {
+                Some(SetupStatus::Failed) => true,
+                // The subscription is released and its snapshot dropped once setup completed.
+                Some(SetupStatus::Completed) => commands.is_none(),
+                _ => false,
+            }
+        })?;
+        let path = output_dir.join("live-setup-done.png");
+        capture(cx, window, &path)?;
+        println!("{}", path.display());
+        if let Some(position) = hover
+            && store.read_with(cx, |store, _| store.setup_snapshot(&workspace_id).is_some())
+        {
+            cx.simulate_mouse_move(window.into(), position, None, gpui::Modifiers::none());
+            wait(cx, Duration::from_secs(2))?;
+            let path = output_dir.join("live-setup-failed-tooltip.png");
+            capture(cx, window, &path)?;
+            println!("{}", path.display());
+            cx.simulate_click(window.into(), position, gpui::Modifiers::none());
+            wait(cx, Duration::from_secs(3))?;
+            let path = output_dir.join("live-setup-log.png");
+            capture(cx, window, &path)?;
+            println!("{}", path.display());
+        }
+        window.update(cx, |_, window, _| window.remove_window())?;
+        cx.run_until_parked();
+        Ok(())
+    }
+
     fn click_from_env(
         window: WindowHandle<MultiWorkspace>,
         cx: &mut VisualTestAppContext,
@@ -852,7 +1119,7 @@ mod screenshots {
             workspace(
                 "wks_sandbox_setup_failed",
                 "sandbox",
-                "/Users/me/.paseo/worktrees/1a2b3c4d/quiet-heron",
+                &format!("{open_directory}-quiet-heron"),
                 json!({
                     "workspaceKind": "worktree",
                     "name": "quiet-heron",

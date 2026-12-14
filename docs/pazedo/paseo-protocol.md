@@ -476,11 +476,21 @@ turn with text, reasoning and tool calls for the model's duration (`ten-second-s
   null, `running`, `running`, `completed` (or `failed` for a command exiting 1). `blocked` is
   a pull request from another repository (`untrustedSource`), until
   `workspace.setup.run.request` allows it.
-- Not used yet: `workspace.setup.subscribe.request {workspaceId}` returns a snapshot and then
-  `workspace_setup_progress {workspaceId, status, detail: {worktreePath, branchName, log,
-  commands: [{index, command, cwd, log, status, exitCode, durationMs}]}, error,
-  blockedSource?}` events; `workspace_setup_status_request` fetches one snapshot (from Paseo's
-  source).
+- `workspace.setup.subscribe.request {workspaceId}` → `workspace.setup.subscribe.response
+  {subscriptionId, workspaceId, snapshot}`, then `workspace_setup_progress {subscriptionId,
+  workspaceId, status, detail: {worktreePath, branchName, log, commands: [{index, command, cwd,
+  log, status: running|completed|failed, exitCode, durationMs}], truncated?}, error,
+  blockedSource?}` on every change until `subscription.release.request`. The daemon refuses it
+  unless the client's hello has the `workspace_setup_observation` capability (which also stops
+  the old delivery of every workspace's progress to every client) and owned subscriptions; the
+  daemon announces it as the feature `workspaceSetupObservation`. Commands appear only once
+  they start (the number of commands is not sent), and `durationMs` only once one finished.
+  Pazedo also sends `workspace_setup_blocked`, without which a blocked setup is reported as
+  failed. Seen live: a snapshot with the first command `completed` and `sleep 25` `running`,
+  then `completed` or `failed` with `exitCode` 1.
+- `workspace.setup.run.request {workspaceId}` → `{workspaceId, started, error}` clears a
+  workspace's block and runs its setup; it does nothing for a setup that failed (from Paseo's
+  source). `workspace_setup_status_request` fetches one snapshot.
 
 ## Images in agent messages (verified 2026-11-16)
 

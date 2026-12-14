@@ -9,16 +9,18 @@ use paseo_client::{
     Client, ConnectOptions, Endpoint, Event, Sleep,
     protocol::{
         AddProject, Agent, AgentScope, AgentStatus, AgentStream, AgentTimelineReplacement,
-        AgentUpdate, ArchiveWorkspace, AttentionReason, BackgroundWorkItem, BranchSuggestions, FetchRecentProviderSessions, ForgeSearch, ForgeSearchItem, ImportAgent,
-        RecentProviderSession,
+        AgentUpdate, ArchiveWorkspace, AttentionReason, BackgroundWorkItem, BranchSuggestions,
         ClearAgentAttention, CloneGithubProject, CloneProtocol, CloseItems, CreateTerminal,
-        CreateWorkspace, DirectorySuggestions, FetchAgents, FetchWorkspaces, GetProvidersSnapshot,
-        GithubRepository, HelloAuth, ListBackgroundWork, ListProjects, ListUsageReports, Page,
-        ProjectSummary, ProjectUpdate, ProviderEntry, RefreshAgent, RemoveProject, RenameAgent,
-        RenameTerminal, SearchGithubRepositories, ServerInfo, ServerMessage,
-        SetSessionEventSubscription, SetWorkspaceTitle, StopBackgroundWork, Subscribe,
-        SubscribeTerminals, TerminalInfo, TerminalStreamExit, TerminalsChanged, UsageReportEntry,
-        Workspace, WorkspaceSource, WorkspaceUpdate,
+        CreateWorkspace, DirectorySuggestions, FetchAgents, FetchRecentProviderSessions,
+        FetchWorkspaces, ForgeSearch, ForgeSearchItem, GetProvidersSnapshot, GithubRepository,
+        HelloAuth, ImportAgent, ListBackgroundWork, ListProjects, ListUsageReports, Page,
+        ProjectSummary, ProjectUpdate, ProviderEntry, RecentProviderSession, RefreshAgent,
+        ReleaseSubscription, RemoveProject, RenameAgent, RenameTerminal, SearchGithubRepositories,
+        ServerInfo, ServerMessage, SetSessionEventSubscription, SetWorkspaceTitle,
+        SetupCommandStatus, SetupStatus, StopBackgroundWork, Subscribe, SubscribeTerminals,
+        SubscribeWorkspaceSetup, TerminalInfo, TerminalStreamExit, TerminalsChanged,
+        UsageReportEntry, Workspace, WorkspaceSetupProgress, WorkspaceSetupSnapshot,
+        WorkspaceSource, WorkspaceUpdate,
     },
 };
 use project::Project;
@@ -31,6 +33,7 @@ use std::{
     cmp::Reverse,
     path::{Path, PathBuf},
     sync::Arc,
+    time::Instant,
 };
 
 /// Overrides the daemons in the settings with a single one, e.g. so that
@@ -271,6 +274,14 @@ pub struct PaseoStore {
     terminal_subscriptions: HashMap<String, Option<String>>,
     terminals: HashMap<String, Vec<TerminalInfo>>,
     terminal_tasks: HashMap<String, Task<()>>,
+    /// Setup progress is subscribed per workspace while its setup runs, failed or is blocked,
+    /// by workspace id. The value is the subscription id once the daemon answered.
+    setup_subscriptions: HashMap<String, Option<String>>,
+    setup_tasks: HashMap<String, Task<()>>,
+    setup_snapshots: HashMap<String, WorkspaceSetupSnapshot>,
+    /// The running setup command's index and when pazedo first saw it running, by workspace id.
+    /// Snapshots carry a command's duration only once it has finished.
+    setup_command_started: HashMap<String, (u32, Instant)>,
     /// The Paseo workspace last opened from the sidebar, per directory. Several Paseo workspaces
     /// can share a directory, and so one Zed workspace.
     selected_workspaces: HashMap<PathBuf, String>,
@@ -380,6 +391,10 @@ impl PaseoStore {
             terminal_subscriptions: HashMap::default(),
             terminals: HashMap::default(),
             terminal_tasks: HashMap::default(),
+            setup_subscriptions: HashMap::default(),
+            setup_tasks: HashMap::default(),
+            setup_snapshots: HashMap::default(),
+            setup_command_started: HashMap::default(),
             selected_workspaces: HashMap::default(),
             closing: HashSet::default(),
             cloning: Vec::new(),
@@ -483,6 +498,10 @@ impl PaseoStore {
         self.terminal_subscriptions.clear();
         self.terminals.clear();
         self.terminal_tasks.clear();
+        self.setup_subscriptions.clear();
+        self.setup_tasks.clear();
+        self.setup_snapshots.clear();
+        self.setup_command_started.clear();
         self.selected_workspaces.clear();
         self.closing.clear();
         self.cleared_attention.clear();
@@ -1619,6 +1638,9 @@ impl PaseoStore {
                 for subscription in self.terminal_subscriptions.values_mut() {
                     *subscription = None;
                 }
+                // Subscribed again after the next sync; the snapshots stay on screen until then.
+                self.setup_subscriptions.clear();
+                self.setup_tasks.clear();
                 // No updates arrive while disconnected, so the lists may be stale.
                 self.background_work.clear();
                 self.requested_background_work.clear();
@@ -1643,10 +1665,19 @@ impl PaseoStore {
             Event::Message(ServerMessage::TerminalStreamExit(exit)) => {
                 cx.emit(PaseoStoreEvent::TerminalStreamExit(exit));
             }
-            Event::Message(message) => match &mut self.queued_messages {
-                Some(queued) => queued.push(message),
-                None => self.apply_message(message),
-            },
+            Event::Message(ServerMessage::WorkspaceSetupProgress(progress)) => {
+                self.apply_setup_progress(progress);
+            }
+            Event::Message(message) => {
+                let workspace_changed = matches!(message, ServerMessage::WorkspaceUpdate(_));
+                match &mut self.queued_messages {
+                    Some(queued) => queued.push(message),
+                    None => self.apply_message(message),
+                }
+                if workspace_changed && self.queued_messages.is_none() {
+                    self.update_setup_subscriptions(cx);
+                }
+            }
             Event::Terminal(_) => {}
         }
         cx.notify();
@@ -1663,6 +1694,7 @@ impl PaseoStore {
             this.update(cx, |this, cx| {
                 this.finish_sync(result);
                 this.resubscribe_terminals(cx);
+                this.update_setup_subscriptions(cx);
                 cx.notify();
             })
             .ok();
@@ -1687,6 +1719,162 @@ impl PaseoStore {
         for workspace_id in workspace_ids {
             self.subscribe_terminals(workspace_id, cx);
         }
+    }
+
+    fn follows_setup(&self) -> bool {
+        matches!(&self.status, ConnectionStatus::Connected(server_info)
+            if server_info.has_feature("workspaceSetupObservation"))
+    }
+
+    /// Follows the setup of each workspace whose setup is running, failed or blocked, and stops
+    /// following the others.
+    fn update_setup_subscriptions(&mut self, cx: &mut Context<Self>) {
+        if !self.follows_setup() {
+            return;
+        }
+        let wanted: HashSet<String> = self
+            .workspaces
+            .values()
+            .filter(|workspace| {
+                matches!(
+                    workspace.setup_status,
+                    Some(SetupStatus::Running | SetupStatus::Failed | SetupStatus::Blocked)
+                )
+            })
+            .map(|workspace| workspace.id.clone())
+            .collect();
+        let unwanted: Vec<String> = self
+            .setup_subscriptions
+            .keys()
+            .filter(|workspace_id| !wanted.contains(*workspace_id))
+            .cloned()
+            .collect();
+        for workspace_id in unwanted {
+            self.setup_tasks.remove(&workspace_id);
+            if let Some(Some(subscription_id)) = self.setup_subscriptions.remove(&workspace_id) {
+                self.release_subscription(subscription_id, cx);
+            }
+        }
+        self.setup_snapshots
+            .retain(|workspace_id, _| wanted.contains(workspace_id));
+        self.setup_command_started
+            .retain(|workspace_id, _| wanted.contains(workspace_id));
+        for workspace_id in wanted {
+            if !self.setup_subscriptions.contains_key(&workspace_id) {
+                self.subscribe_setup(workspace_id, cx);
+            }
+        }
+    }
+
+    fn subscribe_setup(&mut self, workspace_id: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone().filter(Client::is_connected) else {
+            return;
+        };
+        self.setup_subscriptions.insert(workspace_id.clone(), None);
+        let request = SubscribeWorkspaceSetup {
+            workspace_id: workspace_id.clone(),
+        };
+        let task = cx.spawn({
+            let workspace_id = workspace_id.clone();
+            async move |this, cx| match client.request(&request).await {
+                Ok(response) => {
+                    this.update(cx, |this, cx| {
+                        let Some(subscription) = this.setup_subscriptions.get_mut(&workspace_id)
+                        else {
+                            // Not wanted any more by the time the daemon answered.
+                            if let Some(subscription_id) = response.subscription_id {
+                                this.release_subscription(subscription_id, cx);
+                            }
+                            return;
+                        };
+                        *subscription = response.subscription_id;
+                        if let Some(snapshot) = response.snapshot {
+                            this.set_setup_snapshot(workspace_id, snapshot);
+                        }
+                        cx.notify();
+                    })
+                    .ok();
+                }
+                Err(error) => {
+                    log::warn!("failed to follow the setup of {workspace_id}: {error:#}")
+                }
+            }
+        });
+        self.setup_tasks.insert(workspace_id, task);
+    }
+
+    fn release_subscription(&self, subscription_id: String, cx: &mut Context<Self>) {
+        let Some(client) = self.client.clone().filter(Client::is_connected) else {
+            return;
+        };
+        cx.background_spawn(async move {
+            if let Err(error) = client
+                .request(&ReleaseSubscription { subscription_id })
+                .await
+            {
+                log::warn!("failed to release a setup subscription: {error:#}");
+            }
+        })
+        .detach();
+    }
+
+    fn apply_setup_progress(&mut self, progress: WorkspaceSetupProgress) {
+        let Some(current) = self.setup_subscriptions.get(&progress.workspace_id) else {
+            return;
+        };
+        if DirectorySubscriptions::accepts(current, &progress.subscription_id) {
+            self.set_setup_snapshot(progress.workspace_id, progress.snapshot);
+        }
+    }
+
+    fn set_setup_snapshot(&mut self, workspace_id: String, snapshot: WorkspaceSetupSnapshot) {
+        let running = snapshot
+            .detail
+            .commands
+            .iter()
+            .find(|command| command.status == SetupCommandStatus::Running)
+            .map(|command| command.index);
+        match running {
+            Some(index) => {
+                let started = self.setup_command_started.get(&workspace_id);
+                if started.is_none_or(|(started_index, _)| *started_index != index) {
+                    self.setup_command_started
+                        .insert(workspace_id.clone(), (index, Instant::now()));
+                }
+            }
+            None => {
+                self.setup_command_started.remove(&workspace_id);
+            }
+        }
+        self.setup_snapshots.insert(workspace_id, snapshot);
+    }
+
+    /// The workspace's setup commands and their output, while its setup runs, failed or is
+    /// blocked and the daemon reported it.
+    pub fn setup_snapshot(&self, workspace_id: &str) -> Option<&WorkspaceSetupSnapshot> {
+        self.setup_snapshots.get(workspace_id)
+    }
+
+    /// Since when the workspace's running setup command runs, as far as pazedo saw.
+    pub fn setup_command_started(&self, workspace_id: &str) -> Option<Instant> {
+        self.setup_command_started
+            .get(workspace_id)
+            .map(|(_, started)| *started)
+    }
+
+    /// `running_for` backdates when the running command started.
+    pub fn load_setup_fixture(
+        &mut self,
+        workspace_id: &str,
+        snapshot: WorkspaceSetupSnapshot,
+        running_for: std::time::Duration,
+        cx: &mut Context<Self>,
+    ) {
+        self.set_setup_snapshot(workspace_id.to_string(), snapshot);
+        if let Some((_, started)) = self.setup_command_started.get_mut(workspace_id) {
+            *started = Instant::now().checked_sub(running_for).unwrap_or(*started);
+        }
+        cx.notify();
     }
 
     fn apply_terminals_changed(&mut self, changed: TerminalsChanged) {

@@ -90,6 +90,11 @@ pub mod capabilities {
     pub const ALL_PROVIDERS: &str = "all_providers";
     pub const BINARY_CHUNKING_V1: &str = "binary_chunking_v1";
     pub const SELECTIVE_AGENT_TIMELINE: &str = "selective_agent_timeline";
+    /// Setup progress only through `workspace.setup.subscribe.request`, instead of every
+    /// workspace's progress to every client.
+    pub const WORKSPACE_SETUP_OBSERVATION: &str = "workspace_setup_observation";
+    /// Setup progress may say `blocked`; without it the daemon reports a blocked setup as failed.
+    pub const WORKSPACE_SETUP_BLOCKED: &str = "workspace_setup_blocked";
 }
 
 /// The `server_info` status the daemon sends after accepting `hello`.
@@ -167,6 +172,56 @@ pub enum SetupStatus {
     /// The daemon will not run the setup of a pull request from another repository until the
     /// user allows it.
     Blocked,
+    #[serde(other)]
+    Unknown,
+}
+
+/// The worktree setup of a workspace as last reported: each command with its output.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSetupSnapshot {
+    pub status: SetupStatus,
+    pub detail: WorktreeSetupDetail,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorktreeSetupDetail {
+    #[serde(default)]
+    pub worktree_path: String,
+    #[serde(default)]
+    pub branch_name: String,
+    /// The output of all commands so far.
+    #[serde(default)]
+    pub log: String,
+    #[serde(default)]
+    pub commands: Vec<SetupCommand>,
+    /// Set when the daemon dropped the start of the log.
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SetupCommand {
+    /// From 1, in the order `paseo.json` lists the commands.
+    pub index: u32,
+    pub command: String,
+    #[serde(default)]
+    pub log: String,
+    pub status: SetupCommandStatus,
+    pub exit_code: Option<i64>,
+    /// Set once the command has finished.
+    pub duration_ms: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupCommandStatus {
+    Running,
+    Completed,
+    Failed,
     #[serde(other)]
     Unknown,
 }
@@ -2132,6 +2187,38 @@ impl Request for CreateWorkspace {
     type Response = CreateWorkspaceResponse;
 }
 
+/// Follows a workspace's setup: the response carries its current snapshot (`None` when it ran
+/// none), later changes arrive as [`WorkspaceSetupProgress`] until the subscription is released.
+/// Needs the `workspace_setup_observation` capability.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscribeWorkspaceSetup {
+    pub workspace_id: String,
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubscribeWorkspaceSetupResponse {
+    pub subscription_id: Option<String>,
+    pub workspace_id: String,
+    pub snapshot: Option<WorkspaceSetupSnapshot>,
+}
+
+impl Request for SubscribeWorkspaceSetup {
+    const TYPE: &'static str = "workspace.setup.subscribe.request";
+    const RESPONSE_TYPE: &'static str = "workspace.setup.subscribe.response";
+    type Response = SubscribeWorkspaceSetupResponse;
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkspaceSetupProgress {
+    pub subscription_id: Option<String>,
+    pub workspace_id: String,
+    #[serde(flatten)]
+    pub snapshot: WorkspaceSetupSnapshot,
+}
+
 /// Branches of the repository at `cwd`, most recently committed first.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -2674,6 +2761,7 @@ pub enum ServerMessage {
     TerminalsChanged(TerminalsChanged),
     TerminalStreamExit(TerminalStreamExit),
     BackgroundWorkUpdate(BackgroundWorkUpdate),
+    WorkspaceSetupProgress(WorkspaceSetupProgress),
     /// A `status` message other than `server_info`, for example `agent_created`.
     Status(Value),
     /// Any message type pazedo does not model yet, or one that failed to decode.
@@ -2723,6 +2811,9 @@ impl ServerMessage {
             "terminal_stream_exit" => decode_as(message_type, payload, Self::TerminalStreamExit),
             "agent.background_work.update" => {
                 decode_as(message_type, payload, Self::BackgroundWorkUpdate)
+            }
+            "workspace_setup_progress" => {
+                decode_as(message_type, payload, Self::WorkspaceSetupProgress)
             }
             "status" => Self::Status(payload),
             _ => Self::Other {
@@ -2796,6 +2887,42 @@ mod tests {
         assert_eq!(decode(json!("blocked")), Some(SetupStatus::Blocked));
         assert_eq!(decode(json!("queued")), Some(SetupStatus::Unknown));
         assert_eq!(decode(json!(null)), None);
+    }
+
+    #[test]
+    fn decodes_setup_progress() {
+        // Shape from the 0.19.2 protocol's WorkspaceSetupProgressMessageSchema.
+        let message = ServerMessage::decode(
+            "workspace_setup_progress".into(),
+            json!({
+                "subscriptionId": "sub-1",
+                "workspaceId": "wks_1",
+                "status": "running",
+                "detail": {
+                    "type": "worktree_setup",
+                    "worktreePath": "/tmp/brave-otter",
+                    "branchName": "brave-otter",
+                    "log": "starting container\n",
+                    "commands": [
+                        {"index": 1, "command": "echo starting container", "cwd": "/tmp/brave-otter",
+                         "log": "starting container\n", "status": "completed", "exitCode": 0, "durationMs": 12},
+                        {"index": 2, "command": "sleep 25", "cwd": "/tmp/brave-otter",
+                         "status": "running", "exitCode": null},
+                    ],
+                },
+                "error": null,
+            }),
+        );
+        let ServerMessage::WorkspaceSetupProgress(progress) = message else {
+            panic!("not decoded as setup progress: {message:?}");
+        };
+        assert_eq!(progress.subscription_id.as_deref(), Some("sub-1"));
+        assert_eq!(progress.snapshot.status, SetupStatus::Running);
+        let commands = &progress.snapshot.detail.commands;
+        assert_eq!(commands.len(), 2);
+        assert_eq!(commands[0].duration_ms, Some(12.0));
+        assert_eq!(commands[1].status, SetupCommandStatus::Running);
+        assert_eq!(commands[1].log, "");
     }
 
     #[derive(Deserialize)]

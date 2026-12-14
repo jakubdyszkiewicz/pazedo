@@ -13,6 +13,7 @@ mod import_session;
 mod new_workspace;
 mod panel;
 mod rename_prompt;
+mod setup;
 mod sidebar;
 mod store;
 mod terminal_item;

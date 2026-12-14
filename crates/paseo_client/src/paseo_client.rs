@@ -201,6 +201,8 @@ pub fn default_capabilities() -> BTreeMap<String, bool> {
         capabilities::ALL_PROVIDERS,
         capabilities::BINARY_CHUNKING_V1,
         capabilities::SELECTIVE_AGENT_TIMELINE,
+        capabilities::WORKSPACE_SETUP_OBSERVATION,
+        capabilities::WORKSPACE_SETUP_BLOCKED,
     ]
     .into_iter()
     .map(|name| (name.to_string(), true))
