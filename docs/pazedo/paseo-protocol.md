@@ -465,6 +465,23 @@ turn with text, reasoning and tool calls for the model's duration (`ten-second-s
   app offers it as "Reload agent". Mock agents that never received a prompt have no history
   either way.
 
+## Worktree setup (verified 2026-12-14, test daemon, Paseo 0.19.2)
+
+- A project's `paseo.json` lists `worktree.setup` commands, read from the new worktree, so
+  from the branch it starts from. The daemon runs them in the background after
+  `workspace.create.response`.
+- A workspace's `setupStatus` is `running|completed|failed|blocked` or null (no setup, or none
+  run since the daemon started: the status lives in the daemon's memory). Running is reported
+  once the first command starts. Each change comes as a `workspace_update` upsert; seen live:
+  null, `running`, `running`, `completed` (or `failed` for a command exiting 1). `blocked` is
+  a pull request from another repository (`untrustedSource`), until
+  `workspace.setup.run.request` allows it.
+- Not used yet: `workspace.setup.subscribe.request {workspaceId}` returns a snapshot and then
+  `workspace_setup_progress {workspaceId, status, detail: {worktreePath, branchName, log,
+  commands: [{index, command, cwd, log, status, exitCode, durationMs}]}, error,
+  blockedSource?}` events; `workspace_setup_status_request` fetches one snapshot (from Paseo's
+  source).
+
 ## Images in agent messages (verified 2026-11-16)
 
 Providers' images (e.g. a tool result's screenshot) arrive as an `assistant_message` of their

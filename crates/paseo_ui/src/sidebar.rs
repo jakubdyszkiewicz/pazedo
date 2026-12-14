@@ -8,7 +8,8 @@ use gpui::{
     Window, px,
 };
 use paseo_client::protocol::{
-    CheckStatus, ChecksStatus, Mergeable, PullRequest, ReviewDecision, Workspace, WorkspaceKind,
+    CheckStatus, ChecksStatus, Mergeable, PullRequest, ReviewDecision, SetupStatus, Workspace,
+    WorkspaceKind,
     ChangeRequestCheckoutSource, WorkspaceSource, WorkspaceStatus, WorktreeAction,
 };
 use platform_title_bar::{SidebarWindowControls, TitleBarSettings, apply_title_bar_insets};
@@ -2673,8 +2674,14 @@ impl PaseoSidebar {
                     ),
             );
         }
-        if origin.is_some() || pull_request.is_some() {
-            item = item.trailing_metadata(render_row_details(&key, origin, pull_request.as_ref()));
+        let setup_status = workspace.setup_status;
+        if origin.is_some() || pull_request.is_some() || setup_status.is_some() {
+            item = item.trailing_metadata(render_row_details(
+                &key,
+                origin,
+                pull_request.as_ref(),
+                setup_status,
+            ));
         }
 
         let agent_count = entry.agents.len();
@@ -2956,6 +2963,7 @@ fn render_row_details(
     key: &DaemonItemKey,
     origin: Option<RowOrigin>,
     pull_request: Option<&PullRequest>,
+    setup_status: Option<SetupStatus>,
 ) -> AnyElement {
     let separator = || {
         Label::new("•")
@@ -2996,6 +3004,9 @@ fn render_row_details(
             parts.push(detail(IconName::Server, host, true));
         }
     }
+    if let Some(setup) = setup_status.and_then(|status| render_setup_status(key, status)) {
+        parts.push(setup);
+    }
     if let Some(pull_request) = pull_request {
         parts.push(render_pull_request(key, pull_request));
     }
@@ -3007,6 +3018,51 @@ fn render_row_details(
         row = row.child(part);
     }
     row.into_any_element()
+}
+
+/// The worktree setup commands' state while they run or after they failed.
+fn render_setup_status(key: &DaemonItemKey, status: SetupStatus) -> Option<AnyElement> {
+    let (label, tooltip, color) = match status {
+        SetupStatus::Running => (
+            "Setting up",
+            "Running the project's worktree setup commands",
+            Color::Muted,
+        ),
+        SetupStatus::Failed => (
+            "Setup failed",
+            "The project's worktree setup commands failed",
+            Color::Error,
+        ),
+        SetupStatus::Blocked => (
+            "Setup blocked",
+            "The daemon did not run the worktree setup commands of a pull request from another repository",
+            Color::Warning,
+        ),
+        SetupStatus::Completed | SetupStatus::Unknown => return None,
+    };
+    let icon = if status == SetupStatus::Running {
+        // The same spinner as the row of a workspace being created, which this continues.
+        Icon::new(IconName::ArrowCircle)
+            .size(IconSize::XSmall)
+            .color(color)
+            .with_rotate_animation(2)
+            .into_any_element()
+    } else {
+        Icon::new(IconName::Warning)
+            .size(IconSize::XSmall)
+            .color(color)
+            .into_any_element()
+    };
+    Some(
+        h_flex()
+            .id(key.element_id("paseo-setup-status"))
+            .flex_none()
+            .gap_0p5()
+            .child(icon)
+            .child(Label::new(label).size(LabelSize::Small).color(color))
+            .tooltip(Tooltip::text(tooltip))
+            .into_any_element(),
+    )
 }
 
 /// The pull request's number and its CI's state, e.g. "<PR icon> 5 · CI ✓", with the details

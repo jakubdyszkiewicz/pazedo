@@ -157,6 +157,20 @@ pub enum WorkspaceStatus {
     Unknown,
 }
 
+/// The state of the commands a project's `paseo.json` runs in a new worktree (`worktree.setup`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SetupStatus {
+    Running,
+    Completed,
+    Failed,
+    /// The daemon will not run the setup of a pull request from another repository until the
+    /// user allows it.
+    Blocked,
+    #[serde(other)]
+    Unknown,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ProjectKind {
@@ -186,6 +200,9 @@ pub struct Workspace {
     pub project_display_name: String,
     pub project_root_path: String,
     workspace_directory: Option<String>,
+    /// `None` when the workspace ran no setup, or the daemon predates 0.12.
+    #[serde(default)]
+    pub setup_status: Option<SetupStatus>,
     pub project_kind: ProjectKind,
     pub workspace_kind: WorkspaceKind,
     /// The resolved display name: the user's title if set, otherwise the branch or directory.
@@ -2760,10 +2777,31 @@ mod tests {
         assert_eq!(workspace.directory(), "/Users/me/dev/pazedo-sandbox");
         assert_eq!(workspace.status, WorkspaceStatus::Done);
         assert_eq!(workspace.workspace_kind, WorkspaceKind::LocalCheckout);
+        assert_eq!(workspace.setup_status, None);
         assert_eq!(
             workspace.git_runtime.and_then(|git| git.current_branch),
             Some("main".to_string())
         );
+    }
+
+    #[test]
+    fn decodes_setup_status() {
+        let decode = |status: serde_json::Value| -> Option<SetupStatus> {
+            serde_json::from_value(json!({ "setupStatus": status }))
+                .map(|value: SetupStatusOnly| value.setup_status)
+                .unwrap()
+        };
+        assert_eq!(decode(json!("running")), Some(SetupStatus::Running));
+        assert_eq!(decode(json!("failed")), Some(SetupStatus::Failed));
+        assert_eq!(decode(json!("blocked")), Some(SetupStatus::Blocked));
+        assert_eq!(decode(json!("queued")), Some(SetupStatus::Unknown));
+        assert_eq!(decode(json!(null)), None);
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct SetupStatusOnly {
+        setup_status: Option<SetupStatus>,
     }
 
     #[test]

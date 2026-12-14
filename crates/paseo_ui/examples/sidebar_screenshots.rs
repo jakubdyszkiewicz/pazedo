@@ -835,6 +835,34 @@ mod screenshots {
                 "/Users/me/dev/pazedo-sandbox",
                 json!({"activityAt": ago(60 * 3), "createdAt": ago(60 * 4)}),
             ),
+            workspace(
+                "wks_sandbox_setting_up",
+                "sandbox",
+                "/Users/me/.paseo/worktrees/1a2b3c4d/brave-otter",
+                json!({
+                    "workspaceKind": "worktree",
+                    "name": "brave-otter",
+                    "worktreeSlug": "brave-otter",
+                    "setupStatus": "running",
+                    "gitRuntime": {"currentBranch": "brave-otter"},
+                    "createdAt": ago(0),
+                    "activityAt": ago(0),
+                }),
+            ),
+            workspace(
+                "wks_sandbox_setup_failed",
+                "sandbox",
+                "/Users/me/.paseo/worktrees/1a2b3c4d/quiet-heron",
+                json!({
+                    "workspaceKind": "worktree",
+                    "name": "quiet-heron",
+                    "worktreeSlug": "quiet-heron",
+                    "setupStatus": "failed",
+                    "gitRuntime": {"currentBranch": "quiet-heron"},
+                    "createdAt": ago(20),
+                    "activityAt": ago(20),
+                }),
+            ),
         ];
         let agents = vec![
             agent(

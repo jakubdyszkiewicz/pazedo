@@ -399,7 +399,20 @@ screen before this row. Covered by `test_a_workspace_being_created_has_a_row_unt
 (2026-12-05); not seen in a build. A workspace created from the sidebar opens and then starts
 renaming, with the daemon's name (its worktree's) selected, so typing names it and escape keeps
 it. Verified 2026-11-15 in a dev build: cmd-n on a workspace row opened its project's picker,
-a local checkout was created and renamed by typing. Typing letters in the focused sidebar searches the workspaces'
+a local checkout was created and renamed by typing.
+
+A new worktree runs the project's setup commands (`worktree.setup` in its `paseo.json`, such as
+starting a docker container) after the daemon has created it, so after the creating row is
+gone. Meanwhile the workspace row shows a spinner and "Setting up" next to its branch, and
+"Setup failed" (red) or "Setup blocked" (a pull request from another repository, which the
+daemon does not set up until allowed) afterwards; nothing once setup has completed, or when
+there is none. The row reads the workspace's `setupStatus`, which the daemon re-sends when it
+changes. Verified 2026-12-14 against the 0.19.2 test daemon with `paseo_debug watch` and
+worktrees of `~/dev/pazedo-sandbox-setup` (setup `echo`, `sleep 25`, `echo`; the
+`failing-setup` branch ends in `exit 1`): `None`, `Running`, then `Completed` or `Failed`.
+The rendering is checked in the screenshot runner's fixture (`brave-otter` and `quiet-heron`
+in `sidebar-connected.png`); not seen in a running build, because this session had no
+Screen Recording permission. Typing letters in the focused sidebar searches the workspaces'
 titles (letters in order, ignoring case; runs of letters, word starts and early matches rank
 higher) and selects the best match without hiding the others, scrolling to it. The typed
 letters show at the bottom of the sidebar, red when nothing matches; backspace takes one back,

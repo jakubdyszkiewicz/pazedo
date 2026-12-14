@@ -408,8 +408,8 @@ async fn subscribe_directory(client: &Client) -> Result<()> {
 fn print_message(message: &ServerMessage) {
     match message {
         ServerMessage::WorkspaceUpdate(WorkspaceUpdate::Upsert { workspace, .. }) => println!(
-            "workspace upsert {} {:?} {}",
-            workspace.id, workspace.status, workspace.name
+            "workspace upsert {} {:?} setup={:?} {}",
+            workspace.id, workspace.status, workspace.setup_status, workspace.name
         ),
         ServerMessage::WorkspaceUpdate(WorkspaceUpdate::Remove { id, .. }) => {
             println!("workspace remove {id}")
