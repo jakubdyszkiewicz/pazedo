@@ -430,7 +430,8 @@ completed, and for the failing branch the tooltip showed the failure and a click
 tab. The fixture scenarios (`sidebar-setup-running-tooltip.png`,
 `sidebar-setup-failed-tooltip.png`, `setup-log.png`) show a docker-like run. Not seen in a
 running dev build (this session had no Screen Recording permission), and the blocked state was
-not seen live, since that needs a pull request from a fork. Typing letters in the focused sidebar searches the workspaces'
+not seen live, since that needs a pull request from a fork. Checked again 2026-12-15 against a
+0.21.4 test daemon with the live mode: a completed and a failed setup. Typing letters in the focused sidebar searches the workspaces'
 titles (letters in order, ignoring case; runs of letters, word starts and early matches rank
 higher) and selects the best match without hiding the others, scrolling to it. The typed
 letters show at the bottom of the sidebar, red when nothing matches; backspace takes one back,
@@ -885,8 +886,9 @@ Three layers, cheapest first. UI work that was only compiled, never looked at, i
    No baselines are compared yet.
    With `PAZEDO_PASEO_ENDPOINT=127.0.0.1:6868 PAZEDO_SCREENSHOT_AGENT=<agent id>` (or `new`)
    it also opens that agent's session from the live test daemon in a tab and captures it
-   (`agent-session.png`); `PAZEDO_SCREENSHOT_SEND="text"` types and sends a message
-   (`agent-session-sent.png`), and `PAZEDO_SCREENSHOT_CLICK=x,y` clicks a point in window
+   (`agent-session.png`); `PAZEDO_SCREENSHOT_SEND="text"` focuses the message box (opening the
+   tab off screen leaves the focus elsewhere; before 2026-12-15 the runner did not, and the text
+   went nowhere), types and sends a message (`agent-session-sent.png`), and `PAZEDO_SCREENSHOT_CLICK=x,y` clicks a point in window
    coordinates, e.g. a permission button (`agent-session-clicked.png`), and
    `PAZEDO_SCREENSHOT_EXTERNAL_SEND="text"` sends a message as another client would
    (`agent-session-external.png`). Real socket I/O runs
@@ -1000,14 +1002,17 @@ also runs the real daemon and must not be upgraded or restarted for this), unpac
 the daemon; the CLI commands below work against it without `PASEO_APP`. From 2026-11-22 the
 test daemon ran 0.17.3 this way, from `~/dev/research/paseo-app-0.17.3/Paseo.app` (0.16.2 from
 2026-11-21). From 2026-11-29 it ran 0.18.1 from the installed `/Applications/Paseo.app`
-(started as above, without `PASEO_APP`), and since 2026-12-05 it runs 0.19.2 from
-`~/dev/research/paseo-app-0.19.2/Paseo.app` (the installed app is still 0.18.1). Its home before
+(started as above, without `PASEO_APP`), from 2026-12-05 0.19.2 from
+`~/dev/research/paseo-app-0.19.2/Paseo.app`, and since 2026-12-15 it runs 0.21.4 from
+`~/dev/research/paseo-app-0.21.4/Paseo.app` (the installed app is still 0.18.1). Its home before
 each upgrade is backed up in `~/.paseo-pazedo-test-0.15.4-backup`,
-`~/.paseo-pazedo-test-0.16.2-backup`, `~/.paseo-pazedo-test-0.17.3-backup` and
-`~/.paseo-pazedo-test-0.18.1-backup`:
+`~/.paseo-pazedo-test-0.16.2-backup`, `~/.paseo-pazedo-test-0.17.3-backup`,
+`~/.paseo-pazedo-test-0.18.1-backup` and `~/.paseo-pazedo-test-0.19.2-backup`. Since 0.20 the
+daemon refuses Claude agents when the machine's Claude Code is older than 2.1.326 (this Mac has
+2.1.323), so test with the `mock` provider:
 
 ```sh
-(cd ~/.paseo-pazedo-test && PASEO_APP=~/dev/research/paseo-app-0.19.2/Paseo.app \
+(cd ~/.paseo-pazedo-test && PASEO_APP=~/dev/research/paseo-app-0.21.4/Paseo.app \
   nohup ~/dev/pazedo/script/pazedo/paseo-test daemon run \
   > ~/.paseo-pazedo-test/foreground.log 2>&1 < /dev/null &)
 ```

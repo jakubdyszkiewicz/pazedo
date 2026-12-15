@@ -1,14 +1,61 @@
 # Paseo daemon protocol notes
 
 What `crates/paseo_client` relies on, written against Paseo **0.15.4** (2026-11-14) and
-checked against **0.16.2** (2026-11-21), **0.17.3** (2026-11-22), **0.18.1** (2026-11-29) and
-**0.19.2** (2026-12-05; see "Changes in 0.19", "Changes in 0.18", "Changes in 0.17" and
-"Changes in 0.16" below). Sources: the Zod schemas
+checked against **0.16.2** (2026-11-21), **0.17.3** (2026-11-22), **0.18.1** (2026-11-29),
+**0.19.2** (2026-12-05) and **0.21.4** (2026-12-15; see "Changes in 0.20 and 0.21", "Changes in
+0.19", "Changes in 0.18", "Changes in 0.17" and "Changes in 0.16" below). Sources: the Zod schemas
 in npm `@getpaseo/protocol` (`dist/messages.js`), `@getpaseo/client` (`dist/daemon-client.js`),
 and the getpaseo/paseo repository at `42c7b7f` (a 0.15 checkout). "Verified" means observed
 against the isolated test daemon (see [development.md](./development.md)) with `paseo_debug` or
 the live tests; everything else is read from the sources. Unless a section says otherwise,
 what was verified was verified on 0.15.4.
+
+## Changes in 0.20 and 0.21
+
+Compared from the 0.19.2 and 0.21.4 npm packages of `@getpaseo/protocol`, `@getpaseo/client`
+and `@getpaseo/server` (in `~/dev/research/npm-0.19.2` and `npm-0.21.4`), and the release notes
+of 0.19.3 to 0.21.4. `protocolVersion` in `hello` is still 1. Everything pazedo sends or decodes
+keeps its shape; nothing in pazedo changed except the package version it names.
+
+- Gated by client capabilities pazedo does not advertise, so a daemon sends pazedo what it sent
+  before:
+  - `workspace_waiting_status`: a workspace whose agents are idle but wait on background work,
+    subagents or pull request watches has the new `status` `waiting` (between `running` and
+    `attention` in priority). Without the capability the daemon sends `running`, which is what
+    such workspaces were before. Agents and workspaces also gained `waitingOn` and
+    `heartbeatCount` counts (optional, ignored by pazedo).
+  - `frame_codecs`: compressed binary frames. The frame transport that replaced the chunked
+    transport keeps its opcode (`0x31`), header and start/end flags; only the new "encoded" flag
+    needs a negotiated codec.
+  - `evolvable_hello_rejection`: `hello.rejected` with any reason string, `accepts` and a
+    `message`. Without it the daemon keeps the three old reasons.
+- Local credential (0.21.0's "restricted local-credential authentication to direct loopback"):
+  the 0.21.4 daemon still admits a matching `localCredential` on any connection
+  (`session-admission-auth.js` does not look at the peer); the loopback rule lives in Paseo's
+  own apps, which no longer send the credential to a daemon on another address. Pazedo sends it
+  to every address of this machine, its Tailscale address included. Read from the source only:
+  the test daemon listens on loopback, and the real daemon was not upgraded.
+- Optional fields pazedo does not read: on workspaces `branch`, `baseBranch` and `updatedAt`;
+  on agents `isUnattended`, `nextTurnPending`; MCP identities on tool calls; checkout status
+  `defaultBaseRef`, `baseRefBranch` and `worktreeRelativeCwd`; usage `shortLabel` and
+  `refreshDeferred`; file reads `notModified`, `revision` and the file's kind; `totalCount` on
+  agent and workspace pages.
+- New, none used by pazedo yet: archived workspace and agent lists (`workspace.archive.list`,
+  archived heads sync collections, `archivedOnly`/`excludeSubagents` filters and `archived_at`
+  sort, features `workspaceArchiveList`, `archiveHeads` and `archivedAgentsFilter`), one
+  workspace by id (`fetch_workspace_request`), setting the daemon password live
+  (`daemon.auth.password.set`, feature `daemonPasswordManagement`), required plugins, native
+  tool references in tool policies, provider snapshot `knownHashes`, and discovery queries
+  (feature `discoveryQuery`).
+- Behaviour: since 0.20.0 the daemon refuses to start Claude agents with MCP servers (Paseo's
+  own) when the machine's Claude Code is older than 2.1.326 ("Update Claude Code to 2.1.326 or
+  later"); since 0.20.0 a new worktree without a base starts from the remote-tracking default
+  branch rather than the local one.
+
+Verified 2026-12-15 on a 0.21.4 test daemon (started from the release's
+`~/dev/research/paseo-app-0.21.4/Paseo.app`; its 0.19.2 home backed up in
+`~/.paseo-pazedo-test-0.19.2-backup`): see the Zed v1.32.0 merge in [README.md](./README.md)
+for what ran against it.
 
 ## Changes in 0.19
 
@@ -465,7 +512,7 @@ turn with text, reasoning and tool calls for the model's duration (`ten-second-s
   app offers it as "Reload agent". Mock agents that never received a prompt have no history
   either way.
 
-## Worktree setup (verified 2026-12-14, test daemon, Paseo 0.19.2)
+## Worktree setup (verified 2026-12-14, test daemon, Paseo 0.19.2; again 2026-12-15 on 0.21.4)
 
 - A project's `paseo.json` lists `worktree.setup` commands, read from the new worktree, so
   from the branch it starts from. The daemon runs them in the background after

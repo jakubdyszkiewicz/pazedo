@@ -506,9 +506,11 @@ mod screenshots {
             }
             (status, commands)
         };
+        // A setup that fails at once never shows a running command.
         pump(cx, Duration::from_secs(60), |cx| {
-            let (_, commands) = print_state(cx);
-            commands.is_some_and(|commands| commands.contains("=Running"))
+            let (status, commands) = print_state(cx);
+            status == Some(SetupStatus::Failed)
+                || commands.is_some_and(|commands| commands.contains("=Running"))
         })?;
         let window = open_window(&PathBuf::from(&directory), app_state, cx)?;
         wait(cx, Duration::from_secs(1))?;
@@ -701,6 +703,20 @@ mod screenshots {
 
         // Typing into the message editor and pressing enter sends through Paseo, like a user.
         if let Ok(message) = std::env::var("PAZEDO_SCREENSHOT_SEND") {
+            // Opening the tab off screen leaves the focus elsewhere; a user would click the
+            // message box first.
+            window.update(cx, |multi_workspace, window, cx| {
+                let focus_handle = multi_workspace
+                    .workspace()
+                    .read(cx)
+                    .items_of_type::<PaseoAgentItem>(cx)
+                    .next()
+                    .map(|item| gpui::Focusable::focus_handle(item.read(cx), cx));
+                if let Some(focus_handle) = focus_handle {
+                    window.focus(&focus_handle, cx);
+                }
+            })?;
+            cx.run_until_parked();
             cx.simulate_input(window.into(), &message);
             cx.simulate_keystrokes(window.into(), "enter");
             wait(cx, Duration::from_secs(3))?;
