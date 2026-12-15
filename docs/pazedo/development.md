@@ -183,6 +183,15 @@ first. Released with `release --skip-build`; the published notes add a paragraph
 the app reports 0.1.5 and passes `codesign --verify --deep --strict`. `tap` pushed the cask. Not
 verified: launching the release app.
 
+0.1.6 (2026-12-15, built from `9f101d20eb`), on Zed 1.32.0 and Paseo protocol 0.21.4, was built
+with `bundle` after the merge: 36 min 29 s (app 19 min 58 s, remote servers 8 min 2 s each,
+rebuilt since the merge changed their inputs). `target/debug/incremental` (82 GB) was deleted
+first, leaving 104 GB free. Released with `release --skip-build`; a "What's new" list was added
+to the notes and the release published through GitHub's API, and `tap` pushed the cask. The
+197 MB zip's sha256 on GitHub matches the local file's, and the app reports 0.1.6, passes
+`codesign --verify --deep --strict` and holds both remote servers. Not verified: launching the
+release app.
+
 The cask uses Homebrew 7's `postflight_steps` to run `xattr -dr com.apple.quarantine` on the
 installed app, and lists Pazedo's folders for `brew uninstall --zap`. Verified 2026-11-29 with
 0.1.2 and Homebrew 7.0.17, on the cask written to a local copy of the tap and tapped under
